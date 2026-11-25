@@ -3,6 +3,7 @@ require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/indigent_registry.php';
 require_login();
 
 $province = $_GET['province'] ?? '';
@@ -31,7 +32,7 @@ if ($dateTo !== null) {
 }
 
 $sql = "SELECT a.id, a.reference_code, a.first_name, a.surname, a.id_number, a.province, a.district_municipality,
-               a.local_municipality, a.village_name, a.monthly_income, a.has_functional_tv, a.captured_at,
+               a.local_municipality, a.village_name, a.monthly_income, a.has_functional_tv, a.captured_at, a.data_issues,
                u.full_name AS captured_by_name
         FROM indigent_applications a
         JOIN users u ON u.id = a.captured_by";
@@ -48,6 +49,7 @@ $role = current_user()['role'];
 $canCreate = in_array($role, ['admin', 'manager', 'field_worker', 'indigent_capturer'], true);
 $canManageData = in_array($role, ['admin', 'manager'], true);
 $provinces = sa_provinces();
+$pendingImport = $canManageData ? indigent_registry_pending_counts($pdo) : ['exception' => 0, 'cleansing' => 0];
 $queryString = http_build_query(array_filter(['province' => $province, 'q' => $search, 'date_from' => $dateFrom, 'date_to' => $dateTo]));
 
 $pageTitle = 'Indigent Applications';
@@ -58,10 +60,24 @@ include __DIR__ . '/../includes/header.php';
         <h1>Indigent Applications</h1>
         <p class="subtitle">SABC TV licence concession / set-top-box subsidy — household data capture, rural areas</p>
     </div>
-    <?php if ($canCreate): ?>
-        <a class="btn" href="<?= APP_BASE_URL ?>/indigent/form.php">+ Capture application</a>
-    <?php endif; ?>
+    <div class="actions-row" style="margin:0;">
+        <?php if ($canManageData): ?>
+            <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/import_registry.php">Import Excel / CSV</a>
+        <?php endif; ?>
+        <?php if ($canCreate): ?>
+            <a class="btn" href="<?= APP_BASE_URL ?>/indigent/form.php">+ Capture application</a>
+        <?php endif; ?>
+    </div>
 </div>
+
+<?php if ($pendingImport['exception'] || $pendingImport['cleansing']): ?>
+    <div class="alert alert-warning">
+        Imported data needs attention:
+        <?php if ($pendingImport['exception']): ?><a href="<?= APP_BASE_URL ?>/indigent/exceptions.php"><strong><?= number_format($pendingImport['exception']) ?></strong> row(s) on the exception report</a><?php endif; ?>
+        <?= $pendingImport['exception'] && $pendingImport['cleansing'] ? ' &middot; ' : '' ?>
+        <?php if ($pendingImport['cleansing']): ?><a href="<?= APP_BASE_URL ?>/indigent/cleansing.php"><strong><?= number_format($pendingImport['cleansing']) ?></strong> row(s) in the cleansing queue</a><?php endif; ?>
+    </div>
+<?php endif; ?>
 
 <div class="card">
     <form method="get" class="form-grid">
@@ -100,7 +116,10 @@ include __DIR__ . '/../includes/header.php';
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/export.php?format=csv&<?= $queryString ?>">Export CSV</a>
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/export.php?format=excel&<?= $queryString ?>">Export Excel</a>
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/print.php?<?= $queryString ?>" target="_blank">Export / print PDF</a>
-        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/import.php">Import applications</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/import_registry.php">Import Excel / CSV (registry format)</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/exceptions.php">Exception report (<?= number_format($pendingImport['exception']) ?>)</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/cleansing.php">Cleansing queue (<?= number_format($pendingImport['cleansing']) ?>)</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/import.php">Re-import an exported file</a>
     </div>
     <p class="hint" style="margin-top:8px;">These export the current filter above, including the captured-date range (every row matching it). "Export / print PDF" opens a printable report — use your browser's Print &rarr; Save as PDF.</p>
 
@@ -128,7 +147,7 @@ include __DIR__ . '/../includes/header.php';
         <?php foreach ($apps as $a): ?>
             <tr>
                 <?php if ($canManageData): ?><td><input type="checkbox" class="app-checkbox" value="<?= (int)$a['id'] ?>"></td><?php endif; ?>
-                <td><?= e($a['reference_code']) ?></td>
+                <td><?= e($a['reference_code']) ?><?php if ($a['data_issues']): ?> <span class="badge badge-progress" title="<?= e($a['data_issues']) ?>">Data gaps</span><?php endif; ?></td>
                 <td><?= e($a['first_name']) ?> <?= e($a['surname']) ?></td>
                 <td><?= e($a['id_number']) ?></td>
                 <td><?= e($a['province']) ?></td>

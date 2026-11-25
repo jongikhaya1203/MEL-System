@@ -72,7 +72,7 @@ ALTER TABLE users MODIFY COLUMN role ENUM('admin','manager','viewer','field_work
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at DATETIME NULL AFTER locked_until;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_access_review_at DATETIME NULL AFTER last_login_at;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_access_reviewed_by INT NULL AFTER last_access_review_at;
-ALTER TABLE users ADD CONSTRAINT fk_users_reviewed_by FOREIGN KEY (last_access_reviewed_by) REFERENCES users(id);
+ALTER TABLE users ADD CONSTRAINT fk_users_reviewed_by FOREIGN KEY IF NOT EXISTS (last_access_reviewed_by) REFERENCES users(id);
 
 -- ---------------------------------------------------------------------------
 -- Projects
@@ -1207,6 +1207,109 @@ CREATE TABLE IF NOT EXISTS access_audit_log (
     INDEX idx_access_audit_created (created_at),
     CONSTRAINT fk_access_audit_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT fk_access_audit_actor FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
+-- Indigent Applications: registry-format import (57-column external layout:
+-- SACitizen, IDNumber, ... Province2, Area) with an exception report and a
+-- cleansing queue — see includes/indigent_registry.php.
+--
+-- Extra source fields get their own columns; `source_row` keeps the original
+-- row verbatim (JSON) so nothing from the file is ever lost. A record
+-- accepted "as is" despite gaps records them in `data_issues`. id_number
+-- becomes nullable so such a record can be accepted without an ID
+-- (UNIQUE still applies to every non-NULL value).
+-- ---------------------------------------------------------------------------
+ALTER TABLE indigent_applications MODIFY COLUMN id_number VARCHAR(13) NULL;
+ALTER TABLE indigent_applications
+    ADD COLUMN IF NOT EXISTS sa_citizen           VARCHAR(20)  NULL,
+    ADD COLUMN IF NOT EXISTS initials             VARCHAR(20)  NULL,
+    ADD COLUMN IF NOT EXISTS title                VARCHAR(20)  NULL,
+    ADD COLUMN IF NOT EXISTS cell_phone           VARCHAR(30)  NULL,
+    ADD COLUMN IF NOT EXISTS alt_phone            VARCHAR(30)  NULL,
+    ADD COLUMN IF NOT EXISTS email                VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS race                 VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS disability           VARCHAR(100) NULL,
+    ADD COLUMN IF NOT EXISTS employment_status    VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS employer_name        VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS work_phone           VARCHAR(30)  NULL,
+    ADD COLUMN IF NOT EXISTS postal_code          VARCHAR(10)  NULL,
+    ADD COLUMN IF NOT EXISTS addr_unit_number     VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS addr_building_name   VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS addr_street_number   VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS addr_street_name     VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS addr_suburb          VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS addr_town            VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS addr_province        VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS postal_code2         VARCHAR(10)  NULL,
+    ADD COLUMN IF NOT EXISTS affidavit            VARCHAR(20)  NULL,
+    ADD COLUMN IF NOT EXISTS affidavit_path       VARCHAR(500) NULL,
+    ADD COLUMN IF NOT EXISTS payslip              VARCHAR(20)  NULL,
+    ADD COLUMN IF NOT EXISTS payslip_path         VARCHAR(500) NULL,
+    ADD COLUMN IF NOT EXISTS proof_of_address     VARCHAR(20)  NULL,
+    ADD COLUMN IF NOT EXISTS proof_of_address_path VARCHAR(500) NULL,
+    ADD COLUMN IF NOT EXISTS date_submitted       DATE         NULL,
+    ADD COLUMN IF NOT EXISTS tv_license           VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS tv_license_path      VARCHAR(500) NULL,
+    ADD COLUMN IF NOT EXISTS declaration          VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS grant_description    VARCHAR(255) NULL,
+    ADD COLUMN IF NOT EXISTS grant_value          DECIMAL(10,2) NULL,
+    ADD COLUMN IF NOT EXISTS grant_type           VARCHAR(100) NULL,
+    ADD COLUMN IF NOT EXISTS grant_status         VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS grant_date           DATE         NULL,
+    ADD COLUMN IF NOT EXISTS source_captured_by   VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS date_of_death        DATE         NULL,
+    ADD COLUMN IF NOT EXISTS dha_verified         VARCHAR(10)  NULL,
+    ADD COLUMN IF NOT EXISTS dha_verified_date    DATE         NULL,
+    ADD COLUMN IF NOT EXISTS death_status         VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS stb_serial_number    VARCHAR(100) NULL,
+    ADD COLUMN IF NOT EXISTS antenna_dish_serial  VARCHAR(100) NULL,
+    ADD COLUMN IF NOT EXISTS installer_name       VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS box_type             VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS installation_task_id VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS source_record_id     VARCHAR(50)  NULL,
+    ADD COLUMN IF NOT EXISTS town                 VARCHAR(150) NULL,
+    ADD COLUMN IF NOT EXISTS data_issues          TEXT         NULL,
+    ADD COLUMN IF NOT EXISTS import_batch_id      INT          NULL,
+    ADD COLUMN IF NOT EXISTS source_row           LONGTEXT     NULL;
+
+-- One row per uploaded registry file.
+CREATE TABLE IF NOT EXISTS indigent_import_batches (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    file_name       VARCHAR(255) NOT NULL,
+    mode            ENUM('reject_duplicates','update') NOT NULL DEFAULT 'reject_duplicates',
+    checked_fields  TEXT NULL,
+    total_rows      INT NOT NULL DEFAULT 0,
+    clean_rows      INT NOT NULL DEFAULT 0,
+    exception_rows  INT NOT NULL DEFAULT 0,
+    imported_by     INT NOT NULL,
+    imported_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT fk_indigent_batch_user FOREIGN KEY (imported_by) REFERENCES users(id)
+) ENGINE=InnoDB;
+
+-- Every row of every registry file. status:
+--   exception — has missing/invalid fields, awaiting a decision on the exception report
+--   cleansing — moved to the cleansing queue to be corrected
+--   imported  — written to indigent_applications (clean, accepted as-is, or cleansed)
+--   rejected  — not imported (duplicate in reject mode, or a database clash)
+--   discarded — dropped from the cleansing queue by a user
+CREATE TABLE IF NOT EXISTS indigent_import_rows (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    batch_id        INT NOT NULL,
+    source_row_no   INT NOT NULL,
+    data            LONGTEXT NOT NULL,
+    issues          TEXT NULL,
+    status          ENUM('exception','cleansing','imported','rejected','discarded') NOT NULL,
+    resolution      VARCHAR(30) NULL,
+    outcome_note    VARCHAR(500) NULL,
+    application_id  INT NULL,
+    resolved_by     INT NULL,
+    resolved_at     DATETIME NULL,
+
+    INDEX idx_indigent_rows_status (status, batch_id),
+    CONSTRAINT fk_indigent_rows_batch FOREIGN KEY (batch_id) REFERENCES indigent_import_batches(id) ON DELETE CASCADE,
+    CONSTRAINT fk_indigent_rows_user FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------

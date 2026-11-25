@@ -22,7 +22,17 @@ if (!$app) {
 
 $canManage = in_array(current_user()['role'], ['admin', 'manager', 'field_worker', 'indigent_capturer'], true);
 $canDelete = is_super_admin();
-$idCheck = validate_sa_id_number($app['id_number']);
+$idCheck = validate_sa_id_number((string)$app['id_number']);
+
+// Registry-import fields (from indigent/import_registry.php) that hold a value on this record.
+require_once __DIR__ . '/../includes/indigent_registry.php';
+$shownElsewhere = ['first_name', 'surname', 'id_number', 'monthly_income', 'reference_code', 'province', 'district_municipality', 'local_municipality', 'village_name'];
+$registryDetails = [];
+foreach (indigent_registry_fields() as [$label, $col]) {
+    if (!in_array($col, $shownElsewhere, true) && isset($app[$col]) && $app[$col] !== '') {
+        $registryDetails[$label] = $app[$col];
+    }
+}
 
 $pageTitle = $app['reference_code'];
 include __DIR__ . '/../includes/header.php';
@@ -44,6 +54,10 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
     </div>
 </div>
+
+<?php if (!empty($app['data_issues'])): ?>
+    <div class="alert alert-warning"><strong>Data gaps (accepted as is on import):</strong> <?= e($app['data_issues']) ?></div>
+<?php endif; ?>
 
 <div class="card">
     <h2>Applicant</h2>
@@ -126,6 +140,18 @@ include __DIR__ . '/../includes/header.php';
         </dd>
     </dl>
 </div>
+
+<?php if ($registryDetails): ?>
+<div class="card">
+    <h2>Registry details<?= !empty($app['import_batch_id']) ? ' <span class="hint">(imported, batch #' . (int)$app['import_batch_id'] . ')</span>' : '' ?></h2>
+    <dl class="detail-grid">
+        <?php foreach ($registryDetails as $label => $value): ?>
+            <dt><?= e($label) ?></dt>
+            <dd><?= e((string)$value) ?></dd>
+        <?php endforeach; ?>
+    </dl>
+</div>
+<?php endif; ?>
 
 <p class="hint">Captured by <?= e($app['captured_by_name']) ?> on <?= format_datetime($app['captured_at']) ?><?= $app['updated_at'] !== $app['captured_at'] ? ', last updated ' . format_datetime($app['updated_at']) : '' ?>.</p>
 
