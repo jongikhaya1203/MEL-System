@@ -112,6 +112,7 @@ $navItems = [
             'exact' => ['/broadband/rollout_list.php', '/broadband/rollout_form.php', '/broadband/rollout_import.php', '/broadband/rollout_map.php']],
         ['label' => 'Pre-Assessment Forms', 'href' => '/broadband/pre_assessment_list.php', 'badge' => 'preassess_todo', 'badge_title' => 'sites still to be pre-assessed',
             'exact' => ['/broadband/pre_assessment_list.php', '/broadband/pre_assessment.php']],
+        ['label' => 'AI Report', 'href' => '/broadband/ai_report.php', 'exact' => ['/broadband/ai_report.php'], 'roles' => ['admin', 'manager']],
     ]],
     ['label' => 'BDM', 'sublabel' => 'Broadcasting Digital Migration', 'icon' => 'bdm', 'key' => 'bdm', 'children' => [
         ['label' => 'Indigent Application Form', 'href' => '/indigent/form.php', 'exact' => ['/indigent/form.php'],

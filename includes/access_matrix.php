@@ -82,6 +82,9 @@ function module_access_definitions(): array
             'Endorse / reject a deliverable' => ['roles' => ['all'], 'note' => 'only users assigned as a signatory of the governance body at the current step of its route'],
             'Configure governance bodies, signatories and approval workflows' => ['roles' => ['super_admin']],
         ]],
+        'Broadband AI Report (dashboard, PDF & PowerPoint)' => ['key' => 'broadband_ai_report', 'href' => '/broadband/ai_report.php', 'match' => ['exact' => ['/broadband/ai_report.php']], 'levels' => [
+            'View dashboard / export PDF & PowerPoint' => ['roles' => ['admin', 'manager']],
+        ]],
         'AI Reports' => ['key' => 'ai_reports', 'href' => '/ai_reports/list.php', 'match' => ['dir' => 'ai_reports'], 'levels' => [
             'View / generate' => ['roles' => ['admin', 'manager']],
         ]],
