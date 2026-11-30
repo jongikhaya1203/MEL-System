@@ -39,7 +39,18 @@ $sql = "SELECT a.id, a.reference_code, a.first_name, a.surname, a.id_number, a.p
 if ($where) {
     $sql .= ' WHERE ' . implode(' AND ', $where);
 }
-$sql .= ' ORDER BY a.captured_at DESC';
+$sql .= ' ORDER BY a.captured_at DESC, a.id DESC';
+
+// Paged: the register can hold millions of applications (registry imports).
+$perPage = 100;
+$page = max(1, (int)($_GET['page'] ?? 1));
+$countSql = 'SELECT COUNT(*) FROM indigent_applications a' . ($where ? ' WHERE ' . implode(' AND ', $where) : '');
+$countStmt = $pdo->prepare($countSql);
+$countStmt->execute($params);
+$totalApps = (int)$countStmt->fetchColumn();
+$pages = max(1, (int)ceil($totalApps / $perPage));
+$page = min($page, $pages);
+$sql .= ' LIMIT ' . $perPage . ' OFFSET ' . (($page - 1) * $perPage);
 
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
@@ -164,6 +175,13 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
         </tbody>
     </table>
+    </div>
+    <?php $pageQs = fn($p) => http_build_query(array_filter(['province' => $province, 'q' => $search, 'date_from' => $dateFrom, 'date_to' => $dateTo, 'page' => $p])); ?>
+    <div class="actions-row" style="margin-top:12px; align-items:center;">
+        <span class="hint"><?= number_format($totalApps) ?> application(s)<?= $totalApps > $perPage ? ' &middot; showing ' . number_format(($page - 1) * $perPage + 1) . '–' . number_format(min($page * $perPage, $totalApps)) : '' ?></span>
+        <?php if ($page > 1): ?><a class="btn btn-sm btn-secondary" href="?<?= $pageQs(1) ?>">&laquo; First</a><a class="btn btn-sm btn-secondary" href="?<?= $pageQs($page - 1) ?>">&larr; Previous</a><?php endif; ?>
+        <?php if ($pages > 1): ?><span class="hint">Page <?= number_format($page) ?> of <?= number_format($pages) ?></span><?php endif; ?>
+        <?php if ($page < $pages): ?><a class="btn btn-sm btn-secondary" href="?<?= $pageQs($page + 1) ?>">Next &rarr;</a><a class="btn btn-sm btn-secondary" href="?<?= $pageQs($pages) ?>">Last &raquo;</a><?php endif; ?>
     </div>
 </div>
 

@@ -24,3 +24,5 @@ export/
 # OS/editor cruft
 .DS_Store
 Thumbs.db
+storage/indigent_imports/*
+!storage/indigent_imports/.htaccess

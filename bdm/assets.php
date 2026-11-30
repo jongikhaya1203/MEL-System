@@ -1,0 +1,249 @@
+<?php
+/**
+ * BDM > Asset Capture — asset register and report. Filter by province, district and
+ * municipality (plus type, product, condition, status, capture dates, search); shows
+ * stock on hand (in-stock assets) by product and condition, a breakdown by location,
+ * and the captured assets. Export (CSV / Excel) uses the same filters.
+ */
+require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/assets.php';
+require_login();
+
+$user = current_user();
+$canCapture = in_array($user['role'], ASSET_CAPTURE_ROLES, true);
+$canManage = in_array($user['role'], ASSET_MANAGE_ROLES, true);
+$f = asset_filters($_GET);
+[$where, $params] = asset_where($pdo, $f);
+$qs = http_build_query(array_filter($f));
+
+// Headline figures and stock on hand for the filtered set.
+$k = $pdo->prepare("SELECT COUNT(*) total, SUM(a.status = 'in_stock') in_stock, SUM(a.status = 'issued') issued, SUM(a.status = 'written_off') written_off,
+                           SUM(a.status = 'in_stock' AND a.asset_condition = 'new') stock_new, SUM(a.status = 'in_stock' AND a.asset_condition = 'damaged') stock_damaged,
+                           SUM(a.status = 'in_stock' AND a.asset_condition = 'for_repair') stock_repair, SUM(a.serial_capture_method = 'scanned') scanned,
+                           SUM(a.latitude IS NOT NULL) with_gps
+                    FROM assets a $where");
+$k->execute($params);
+$kpi = array_map('intval', $k->fetch());
+
+$stockWhere = $where ? $where . " AND a.status = 'in_stock'" : "WHERE a.status = 'in_stock'";
+$st = $pdo->prepare("SELECT t.name type_name, p.sku, p.name product_name, a.asset_condition, COUNT(*) n
+                     FROM assets a JOIN asset_products p ON p.id = a.product_id JOIN asset_types t ON t.id = a.asset_type_id
+                     $stockWhere GROUP BY p.id, a.asset_condition ORDER BY t.sort_order, p.name");
+$st->execute($params);
+$stock = [];
+foreach ($st as $r) {
+    $key = $r['sku'];
+    $stock[$key] ??= ['type' => $r['type_name'], 'product' => $r['product_name'], 'new' => 0, 'damaged' => 0, 'for_repair' => 0];
+    $stock[$key][$r['asset_condition']] += (int)$r['n'];
+}
+
+// Breakdown one level below the current location filter.
+[$levelCol, $levelLabel, $levelParam] = $f['district'] !== '' ? ['a.local_municipality', 'Municipality', 'local']
+    : ($f['province'] !== '' ? ['a.district', 'District', 'district'] : ['a.province', 'Province', 'province']);
+$lb = $pdo->prepare("SELECT $levelCol name, COUNT(*) total, SUM(a.status = 'in_stock') in_stock, SUM(a.status = 'in_stock' AND a.asset_condition <> 'new') needs_attention
+                     FROM assets a $where GROUP BY $levelCol ORDER BY total DESC");
+$lb->execute($params);
+$byLocation = $lb->fetchAll();
+
+$perPage = 50;
+$page = max(1, (int)($_GET['page'] ?? 1));
+$pages = max(1, (int)ceil($kpi['total'] / $perPage));
+$page = min($page, $pages);
+$ls = $pdo->prepare(asset_select_sql($where) . ' ORDER BY a.captured_on DESC, a.id DESC LIMIT ' . $perPage . ' OFFSET ' . (($page - 1) * $perPage));
+$ls->execute($params);
+$assets = $ls->fetchAll();
+
+$types = asset_types_tree($pdo, false);
+$products = asset_products($pdo, false);
+$districtOpts = $f['province'] !== '' ? array_column(sa_districts_for_province($f['province']), 'district') : [];
+$localOpts = $f['district'] !== '' ? sa_locals_for_district($f['province'], $f['district']) : [];
+$conditionBadge = ['new' => 'badge-closed', 'damaged' => 'badge-overdue', 'for_repair' => 'badge-progress'];
+$statusBadge = ['in_stock' => 'badge-open', 'issued' => 'badge-role', 'written_off' => 'badge-role'];
+$scope = $f['local'] !== '' ? $f['local'] : ($f['district'] !== '' ? $f['district'] : ($f['province'] !== '' ? $f['province'] : 'All provinces'));
+
+$pageTitle = 'Asset register';
+include __DIR__ . '/../includes/header.php';
+?>
+<div class="page-header">
+    <div>
+        <h1>Asset register</h1>
+        <p class="subtitle">BDM asset capture &mdash; stock on hand and captured assets by location</p>
+    </div>
+    <div class="actions-row no-print" style="margin:0;">
+        <?php if ($canCapture): ?><a class="btn" href="<?= APP_BASE_URL ?>/bdm/asset_form.php">+ Capture asset</a>
+            <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/asset_audit.php">Audit (scan)</a><?php endif; ?>
+        <?php if ($canManage): ?><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/asset_import.php">Import CSV / Excel</a><?php endif; ?>
+        <?php if (is_super_admin()): ?><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/asset_setup.php">Asset setup</a><?php endif; ?>
+    </div>
+</div>
+
+<div class="card no-print">
+    <form method="get" class="form-grid" style="margin:0;">
+        <div class="field">
+            <label for="province">Province</label>
+            <select id="province" name="province" onchange="this.form.district.value=''; this.form.local && (this.form.local.value=''); this.form.submit()">
+                <option value="">All provinces</option>
+                <?php foreach (sa_provinces() as $p): ?><option value="<?= e($p) ?>" <?= $f['province'] === $p ? 'selected' : '' ?>><?= e($p) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="district">District</label>
+            <select id="district" name="district" onchange="this.form.local.value=''; this.form.submit()" <?= $districtOpts ? '' : 'disabled' ?>>
+                <option value="">All districts</option>
+                <?php foreach ($districtOpts as $d): ?><option value="<?= e($d) ?>" <?= $f['district'] === $d ? 'selected' : '' ?>><?= e($d) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="local">Municipality</label>
+            <select id="local" name="local" onchange="this.form.submit()" <?= $localOpts ? '' : 'disabled' ?>>
+                <option value="">All municipalities</option>
+                <?php foreach ($localOpts as $l): ?><option value="<?= e($l) ?>" <?= $f['local'] === $l ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="type">Asset type</label>
+            <select id="type" name="type">
+                <option value="">All types</option>
+                <?php foreach ($types as $t): ?><option value="<?= (int)$t['id'] ?>" <?= $f['type'] === (int)$t['id'] ? 'selected' : '' ?>><?= str_repeat('&nbsp;&nbsp;&nbsp;', $t['depth']) . e($t['name']) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="product">Product</label>
+            <select id="product" name="product">
+                <option value="">All products</option>
+                <?php foreach ($products as $p): ?><option value="<?= (int)$p['id'] ?>" <?= $f['product'] === (int)$p['id'] ? 'selected' : '' ?>><?= e($p['name']) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="condition">Condition</label>
+            <select id="condition" name="condition">
+                <option value="">Any condition</option>
+                <?php foreach (asset_conditions() as $key => $label): ?><option value="<?= $key ?>" <?= $f['condition'] === $key ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="status">Status</label>
+            <select id="status" name="status">
+                <option value="">Any status</option>
+                <?php foreach (asset_statuses() as $key => $label): ?><option value="<?= $key ?>" <?= $f['status'] === $key ? 'selected' : '' ?>><?= e($label) ?></option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="audit">Audit</label>
+            <select id="audit" name="audit">
+                <option value="">Any</option>
+                <?php foreach (['due' => 'Due for audit (never / over ' . ASSET_AUDIT_DUE_DAYS . ' days / not found)', 'never' => 'Never audited', 'not_found' => 'Not found at last audit', 'recent' => 'Audited in the last ' . ASSET_AUDIT_DUE_DAYS . ' days'] as $key => $label): ?>
+                    <option value="<?= $key ?>" <?= $f['audit'] === $key ? 'selected' : '' ?>><?= e($label) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field"><label for="from">Captured from</label><input type="date" id="from" name="from" value="<?= e($f['from']) ?>"></div>
+        <div class="field"><label for="to">Captured to</label><input type="date" id="to" name="to" value="<?= e($f['to']) ?>"></div>
+        <div class="field full"><label for="q">Search serial number / asset tag / captured by / location detail</label><input type="text" id="q" name="q" value="<?= e($f['q']) ?>"></div>
+        <div class="field">
+            <button type="submit" class="btn btn-secondary">Filter</button>
+            <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Reset</a>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+        <h2 style="margin:0;">Summary &mdash; <?= e($scope) ?></h2>
+        <div class="actions-row no-print" style="margin:0;">
+            <a class="btn btn-secondary btn-sm" href="<?= APP_BASE_URL ?>/bdm/asset_export.php?format=csv<?= $qs ? '&' . $qs : '' ?>">Export CSV</a>
+            <a class="btn btn-secondary btn-sm" href="<?= APP_BASE_URL ?>/bdm/asset_export.php?format=excel<?= $qs ? '&' . $qs : '' ?>">Export Excel</a>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()">Print</button>
+        </div>
+    </div>
+    <div class="stats-grid" style="margin-top:14px;">
+        <div class="stat-tile"><div class="stat-num"><?= number_format($kpi['total']) ?></div><div class="stat-label">Assets captured</div></div>
+        <div class="stat-tile is-good"><div class="stat-num"><?= number_format($kpi['in_stock']) ?></div><div class="stat-label">Stock on hand</div></div>
+        <div class="stat-tile"><div class="stat-num"><?= number_format($kpi['stock_new']) ?></div><div class="stat-label">In stock &mdash; new</div></div>
+        <div class="stat-tile is-warn"><div class="stat-num"><?= number_format($kpi['stock_damaged']) ?></div><div class="stat-label">In stock &mdash; damaged</div></div>
+        <div class="stat-tile is-warn"><div class="stat-num"><?= number_format($kpi['stock_repair']) ?></div><div class="stat-label">In stock &mdash; for repair</div></div>
+        <div class="stat-tile"><div class="stat-num"><?= number_format($kpi['issued']) ?></div><div class="stat-label">Issued / installed</div></div>
+        <div class="stat-tile"><div class="stat-num"><?= number_format($kpi['scanned']) ?></div><div class="stat-label">Serials scanned</div></div>
+        <div class="stat-tile"><div class="stat-num"><?= number_format($kpi['with_gps']) ?></div><div class="stat-label">With GPS</div></div>
+    </div>
+</div>
+
+<div class="card">
+    <h2>Stock on hand by product</h2>
+    <div class="table-wrap">
+    <table>
+        <thead><tr><th>Asset type</th><th>Product</th><th>SKU</th><th>New</th><th>Damaged</th><th>For repair</th><th>Total on hand</th></tr></thead>
+        <tbody>
+        <?php $tot = ['new' => 0, 'damaged' => 0, 'for_repair' => 0]; foreach ($stock as $sku => $s): foreach ($tot as $c => $_) { $tot[$c] += $s[$c]; } ?>
+            <tr><td><?= e($s['type']) ?></td><td><?= e($s['product']) ?></td><td><?= e($sku) ?></td>
+                <td><?= number_format($s['new']) ?></td><td><?= number_format($s['damaged']) ?></td><td><?= number_format($s['for_repair']) ?></td>
+                <td><strong><?= number_format($s['new'] + $s['damaged'] + $s['for_repair']) ?></strong></td></tr>
+        <?php endforeach; ?>
+        <?php if ($stock): ?>
+            <tr style="background:#f6f8fa;"><td colspan="3"><strong>Total</strong></td><td><strong><?= number_format($tot['new']) ?></strong></td><td><strong><?= number_format($tot['damaged']) ?></strong></td><td><strong><?= number_format($tot['for_repair']) ?></strong></td><td><strong><?= number_format(array_sum($tot)) ?></strong></td></tr>
+        <?php else: ?>
+            <tr><td colspan="7">No stock on hand for this selection.</td></tr>
+        <?php endif; ?>
+        </tbody>
+    </table>
+    </div>
+</div>
+
+<div class="card">
+    <h2>By <?= strtolower($levelLabel) ?></h2>
+    <div class="table-wrap">
+    <table>
+        <thead><tr><th><?= $levelLabel ?></th><th>Assets captured</th><th>Stock on hand</th><th>In stock needing attention (damaged / for repair)</th></tr></thead>
+        <tbody>
+        <?php foreach ($byLocation as $r): $link = $levelParam !== 'local' ? '?' . http_build_query(array_filter(array_merge($f, [$levelParam => $r['name']]))) : null; ?>
+            <tr><td><?= $link ? '<a href="' . e($link) . '">' . e($r['name']) . '</a>' : e($r['name']) ?></td><td><?= number_format((int)$r['total']) ?></td><td><?= number_format((int)$r['in_stock']) ?></td><td><?= number_format((int)$r['needs_attention']) ?></td></tr>
+        <?php endforeach; ?>
+        <?php if (!$byLocation): ?><tr><td colspan="4">No assets captured for this selection.</td></tr><?php endif; ?>
+        </tbody>
+    </table>
+    </div>
+</div>
+
+<div class="card">
+    <h2>Captured assets (<?= number_format($kpi['total']) ?>)</h2>
+    <div class="table-wrap">
+    <table>
+        <thead><tr><th>Asset tag</th><th>Product</th><th>Serial number</th><th>Condition</th><th>Status</th><th>Location</th><th>Captured by</th><th>Date captured</th><th>Last audited</th><th class="no-print"></th></tr></thead>
+        <tbody>
+        <?php foreach ($assets as $a): ?>
+            <tr>
+                <td><?= e($a['asset_tag']) ?></td>
+                <td><?= e($a['product_name']) ?><br><span class="hint"><?= e($a['type_name']) ?></span></td>
+                <td style="font-family:Consolas,monospace;"><?= $a['serial_number'] ? e($a['serial_number']) : '<span class="hint">—</span>' ?><?= $a['serial_capture_method'] === 'scanned' ? ' <span class="hint" title="Scanned with camera">📷</span>' : '' ?></td>
+                <td><span class="badge <?= $conditionBadge[$a['asset_condition']] ?>"><?= e(asset_conditions()[$a['asset_condition']]) ?></span></td>
+                <td><span class="badge <?= $statusBadge[$a['status']] ?>"><?= e(asset_statuses()[$a['status']]) ?></span></td>
+                <td><?= e($a['local_municipality']) ?><br><span class="hint"><?= e(implode(' · ', array_filter([$a['site_name'], $a['location_detail'], $a['district']]))) ?></span>
+                    <?php if ($a['latitude'] !== null): ?><br><a class="hint" href="https://www.google.com/maps?q=<?= e($a['latitude']) ?>,<?= e($a['longitude']) ?>" target="_blank" rel="noopener">GPS <?= e(round((float)$a['latitude'], 5) . ', ' . round((float)$a['longitude'], 5)) ?></a><?php endif; ?></td>
+                <td><?= e($a['captured_by_name']) ?></td>
+                <td><?= format_date($a['captured_on']) ?></td>
+                <td><?php [$al, $ab] = asset_audit_state($a); ?><span class="badge <?= $ab ?>"><?= e($al) ?></span></td>
+                <td class="no-print" style="white-space:nowrap;"><?php if ($canCapture): ?><a href="<?= APP_BASE_URL ?>/bdm/asset_audit.php?code=<?= urlencode($a['asset_tag']) ?>">Audit</a> &middot; <a href="<?= APP_BASE_URL ?>/bdm/asset_form.php?id=<?= (int)$a['id'] ?>">Edit</a><?php endif; ?></td>
+            </tr>
+        <?php endforeach; ?>
+        <?php if (!$assets): ?><tr><td colspan="10">No assets match these filters.<?= $canCapture ? ' <a href="' . APP_BASE_URL . '/bdm/asset_form.php">Capture the first one</a>.' : '' ?></td></tr><?php endif; ?>
+        </tbody>
+    </table>
+    </div>
+    <?php if ($pages > 1): $pq = fn($p) => http_build_query(array_filter(array_merge($f, ['page' => $p]))); ?>
+    <div class="actions-row no-print" style="margin-top:12px; align-items:center;">
+        <?php if ($page > 1): ?><a class="btn btn-sm btn-secondary" href="?<?= $pq($page - 1) ?>">&larr; Previous</a><?php endif; ?>
+        <span class="hint">Page <?= number_format($page) ?> of <?= number_format($pages) ?></span>
+        <?php if ($page < $pages): ?><a class="btn btn-sm btn-secondary" href="?<?= $pq($page + 1) ?>">Next &rarr;</a><?php endif; ?>
+    </div>
+    <?php endif; ?>
+</div>
+
+<style>
+    .stat-tile.is-good .stat-num { color: #1e8e3e; }
+    .stat-tile.is-warn .stat-num { color: #c5221f; }
+    @media print { .no-print { display: none !important; } }
+</style>
+
+<?php include __DIR__ . '/../includes/footer.php'; ?>

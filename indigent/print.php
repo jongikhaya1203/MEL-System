@@ -47,9 +47,16 @@ if ($where) {
     $sql .= ' WHERE ' . implode(' AND ', $where);
 }
 $sql .= ' ORDER BY a.captured_at DESC';
+// A printable page can't hold millions of rows — cap the whole-list report (use Export CSV for everything).
+$printCap = 2000;
+if (!$singleId && !$batchIds) {
+    $sql .= ' LIMIT ' . ($printCap + 1);
+}
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $rows = $stmt->fetchAll();
+$truncated = count($rows) > $printCap;
+$rows = array_slice($rows, 0, $printCap);
 
 $settings = get_site_settings($pdo);
 $pageTitle = 'Indigent Applications — Report';
@@ -112,6 +119,7 @@ $pageTitle = 'Indigent Applications — Report';
         <?php if ($batchIds): ?> &middot; selected records<?php endif; ?>
         <?php if ($province): ?> &middot; Province: <?= e($province) ?><?php endif; ?>
         <?php if ($search): ?> &middot; Search: "<?= e($search) ?>"<?php endif; ?>
+        <?php if ($truncated): ?><br><strong>Showing the <?= number_format($printCap) ?> most recent only</strong> &mdash; narrow the filter (province, search, dates), or use Export CSV for every record.<?php endif; ?>
     </p>
 
     <div class="table-wrap">

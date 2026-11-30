@@ -1312,6 +1312,249 @@ CREATE TABLE IF NOT EXISTS indigent_import_rows (
     CONSTRAINT fk_indigent_rows_user FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
+-- Large files (hundreds of MB) are uploaded in chunks and processed in
+-- resumable time-boxed steps: the file is kept in storage/indigent_imports/
+-- (an .xlsx is first streamed to CSV) and `csv_offset` records how far
+-- processing has got. Clean rows are only counted (created/updated); only
+-- exception and rejected rows are staged in indigent_import_rows.
+ALTER TABLE indigent_import_batches
+    ADD COLUMN IF NOT EXISTS status         ENUM('uploading','processing','done','failed','cancelled') NOT NULL DEFAULT 'done' AFTER mode,
+    ADD COLUMN IF NOT EXISTS stored_file    VARCHAR(255) NULL,
+    ADD COLUMN IF NOT EXISTS file_size      BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS bytes_received BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS csv_file       VARCHAR(255) NULL,
+    ADD COLUMN IF NOT EXISTS csv_size       BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS csv_offset     BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS delimiter      VARCHAR(2) NULL,
+    ADD COLUMN IF NOT EXISTS col_map        TEXT NULL,
+    ADD COLUMN IF NOT EXISTS header_notes   TEXT NULL,
+    ADD COLUMN IF NOT EXISTS created_count  INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS updated_count  INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS rejected_count INT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS error          TEXT NULL,
+    ADD COLUMN IF NOT EXISTS finished_at    DATETIME NULL;
+
+-- Exception-report field summary for batches of millions of rows: a running
+-- count of pending (status 'exception') rows per batch/field/problem, kept up
+-- to date as rows are imported, accepted, moved or re-checked, so the summary
+-- never has to scan the staged rows. A batch without a "built" state row has
+-- its counts built by a resumable scan (scan_id = last staged row id counted).
+CREATE TABLE IF NOT EXISTS indigent_import_issue_counts (
+    batch_id  INT NOT NULL,
+    field     VARCHAR(40) NOT NULL,
+    problem   ENUM('missing','invalid') NOT NULL,
+    pending   INT NOT NULL DEFAULT 0,
+    PRIMARY KEY (batch_id, field, problem),
+    CONSTRAINT fk_indigent_counts_batch FOREIGN KEY (batch_id) REFERENCES indigent_import_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS indigent_import_count_state (
+    batch_id  INT PRIMARY KEY,
+    built     TINYINT(1) NOT NULL DEFAULT 0,
+    scan_id   INT NOT NULL DEFAULT 0,
+    CONSTRAINT fk_indigent_count_state_batch FOREIGN KEY (batch_id) REFERENCES indigent_import_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+ALTER TABLE indigent_import_rows ADD INDEX IF NOT EXISTS idx_indigent_rows_status_id (status, id);
+ALTER TABLE indigent_import_rows ADD INDEX IF NOT EXISTS idx_indigent_rows_status_batch_id (status, batch_id, id);
+-- Registry document columns hold file names (e.g. "<id>_Affidavit.pdf"), not Yes/No flags.
+ALTER TABLE indigent_applications
+    MODIFY COLUMN affidavit        VARCHAR(255) NULL,
+    MODIFY COLUMN payslip          VARCHAR(255) NULL,
+    MODIFY COLUMN proof_of_address VARCHAR(255) NULL,
+    MODIFY COLUMN tv_license       VARCHAR(255) NULL;
+-- BDM AI Reporting groups beneficiaries by location and by age/gender (derived
+-- from the ID number); this index covers that query so it never reads the rows.
+ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_location (province, district_municipality, local_municipality, id_number);
+-- Cleansing-queue recommendations: every suggested change a user applied or
+-- rejected, with the before/after value (audit trail). A rejected suggestion is
+-- not offered again for that row. Requirement-level decisions ("stop requiring
+-- field X for batch N") have row_id NULL and rule 'require:<field>'.
+CREATE TABLE IF NOT EXISTS indigent_import_rec_decisions (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    row_id      INT NULL,
+    batch_id    INT NOT NULL,
+    rule        VARCHAR(60) NOT NULL,
+    field       VARCHAR(40) NOT NULL,
+    old_value   VARCHAR(500) NULL,
+    new_value   VARCHAR(500) NULL,
+    decision    ENUM('applied','rejected') NOT NULL,
+    decided_by  INT NOT NULL,
+    decided_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_rec_row (row_id, rule),
+    INDEX idx_rec_batch (batch_id, rule),
+    CONSTRAINT fk_rec_batch FOREIGN KEY (batch_id) REFERENCES indigent_import_batches(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rec_user FOREIGN KEY (decided_by) REFERENCES users(id)
+) ENGINE=InnoDB;
+-- ---------------------------------------------------------------------------
+-- BDM > Asset Capture — asset register with stock on hand.
+--   asset_types     hierarchy of asset types (parent_id), maintained by super admin
+--   asset_products  product catalogue; each product belongs to an asset type
+--   asset_locations optional named sites/depots under a province/district/municipality
+--   assets          every captured asset: product, serial number (typed or scanned),
+--                   condition, location (+ GPS), captured by / date captured, and a
+--                   status — 'in_stock' assets are the stock on hand.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS asset_types (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    parent_id   INT NULL,
+    code        VARCHAR(40)  NOT NULL UNIQUE,
+    name        VARCHAR(150) NOT NULL,
+    description VARCHAR(500) NULL,
+    sort_order  INT NOT NULL DEFAULT 0,
+    is_active   TINYINT(1) NOT NULL DEFAULT 1,
+    CONSTRAINT fk_asset_type_parent FOREIGN KEY (parent_id) REFERENCES asset_types(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS asset_products (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    asset_type_id INT NOT NULL,
+    sku           VARCHAR(60)  NOT NULL UNIQUE,
+    name          VARCHAR(200) NOT NULL,
+    manufacturer  VARCHAR(150) NULL,
+    model         VARCHAR(150) NULL,
+    description   VARCHAR(500) NULL,
+    is_active     TINYINT(1) NOT NULL DEFAULT 1,
+    CONSTRAINT fk_asset_product_type FOREIGN KEY (asset_type_id) REFERENCES asset_types(id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS asset_locations (
+    id                 INT AUTO_INCREMENT PRIMARY KEY,
+    name               VARCHAR(150) NOT NULL,
+    location_type      VARCHAR(50)  NOT NULL DEFAULT 'Site',
+    province           VARCHAR(50)  NOT NULL,
+    district           VARCHAR(150) NOT NULL,
+    local_municipality VARCHAR(150) NOT NULL,
+    latitude           DECIMAL(10,7) NULL,
+    longitude          DECIMAL(10,7) NULL,
+    is_active          TINYINT(1) NOT NULL DEFAULT 1,
+    UNIQUE KEY uq_asset_location (province, district, local_municipality, name)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS assets (
+    id                    INT AUTO_INCREMENT PRIMARY KEY,
+    asset_tag             VARCHAR(30)  NOT NULL UNIQUE,
+    asset_type_id         INT NOT NULL,
+    product_id            INT NOT NULL,
+    serial_number         VARCHAR(100) NULL UNIQUE,
+    serial_capture_method ENUM('manual','scanned','import') NOT NULL DEFAULT 'manual',
+    asset_condition       ENUM('new','damaged','for_repair') NOT NULL DEFAULT 'new',
+    status                ENUM('in_stock','issued','written_off') NOT NULL DEFAULT 'in_stock',
+    province              VARCHAR(50)  NOT NULL,
+    district              VARCHAR(150) NOT NULL,
+    local_municipality    VARCHAR(150) NOT NULL,
+    location_id           INT NULL,
+    location_detail       VARCHAR(255) NULL,
+    latitude              DECIMAL(10,7) NULL,
+    longitude             DECIMAL(10,7) NULL,
+    notes                 TEXT NULL,
+    captured_by_name      VARCHAR(150) NOT NULL,
+    captured_on           DATE NOT NULL,
+    captured_by_user      INT NOT NULL,
+    created_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_by            INT NULL,
+    updated_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_assets_location (province, district, local_municipality),
+    INDEX idx_assets_stock (status, product_id, asset_condition),
+    INDEX idx_assets_captured_on (captured_on),
+    CONSTRAINT fk_assets_type FOREIGN KEY (asset_type_id) REFERENCES asset_types(id),
+    CONSTRAINT fk_assets_product FOREIGN KEY (product_id) REFERENCES asset_products(id),
+    CONSTRAINT fk_assets_location FOREIGN KEY (location_id) REFERENCES asset_locations(id) ON DELETE SET NULL,
+    CONSTRAINT fk_assets_user FOREIGN KEY (captured_by_user) REFERENCES users(id),
+    CONSTRAINT fk_assets_updated_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- Duplicate check ignores punctuation and spacing: "SN-0001", "sn 0001" and "SN0001"
+-- are the same serial. serial_number keeps the value as captured.
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS serial_key VARCHAR(100)
+    AS (NULLIF(REGEXP_REPLACE(UPPER(serial_number), '[^A-Z0-9]', ''), '')) STORED AFTER serial_number;
+ALTER TABLE assets ADD UNIQUE INDEX IF NOT EXISTS uq_assets_serial_key (serial_key);
+
+-- Asset audits: each physical check of an asset (found by scanning its serial).
+-- prev_* is where the register said the asset was; new_* is where the auditor
+-- found it. outcome: confirmed (still at the recorded location), location_changed
+-- (found elsewhere — the asset record is moved), not_found. The asset keeps its
+-- latest audit date and outcome for the register.
+CREATE TABLE IF NOT EXISTS asset_audits (
+    id                    INT AUTO_INCREMENT PRIMARY KEY,
+    asset_id              INT NOT NULL,
+    audited_on            DATE NOT NULL,
+    audited_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    auditor_name          VARCHAR(150) NOT NULL,
+    audited_by_user       INT NOT NULL,
+    serial_capture_method ENUM('manual','scanned') NOT NULL DEFAULT 'manual',
+    outcome               ENUM('confirmed','location_changed','not_found') NOT NULL,
+    prev_province         VARCHAR(50)  NOT NULL,
+    prev_district         VARCHAR(150) NOT NULL,
+    prev_local            VARCHAR(150) NOT NULL,
+    prev_location_id      INT NULL,
+    prev_location_detail  VARCHAR(255) NULL,
+    prev_latitude         DECIMAL(10,7) NULL,
+    prev_longitude        DECIMAL(10,7) NULL,
+    prev_condition        VARCHAR(20) NOT NULL,
+    new_province          VARCHAR(50)  NULL,
+    new_district          VARCHAR(150) NULL,
+    new_local             VARCHAR(150) NULL,
+    new_location_id       INT NULL,
+    new_location_detail   VARCHAR(255) NULL,
+    new_condition         VARCHAR(20) NULL,
+    latitude              DECIMAL(10,7) NULL,
+    longitude             DECIMAL(10,7) NULL,
+    notes                 TEXT NULL,
+    INDEX idx_asset_audits_asset (asset_id, audited_at),
+    INDEX idx_asset_audits_on (audited_on),
+    INDEX idx_asset_audits_location (prev_province, prev_district, prev_local),
+    CONSTRAINT fk_asset_audits_asset FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE,
+    CONSTRAINT fk_asset_audits_user FOREIGN KEY (audited_by_user) REFERENCES users(id)
+) ENGINE=InnoDB;
+ALTER TABLE assets
+    ADD COLUMN IF NOT EXISTS last_audited_on    DATE NULL,
+    ADD COLUMN IF NOT EXISTS last_audit_outcome VARCHAR(20) NULL,
+    ADD COLUMN IF NOT EXISTS last_audited_by    VARCHAR(150) NULL;
+
+-- Seed: predefined BDM asset types (top level, then children). Re-running never
+-- overwrites names a super admin has edited.
+INSERT INTO asset_types (code, name, description, sort_order) VALUES
+    ('STB',        'Set-Top Boxes',            'Decoders that convert digital broadcast signals for analogue TVs', 10),
+    ('RECEPTION',  'Reception Equipment',      'Dishes, LNBs and antennas', 20),
+    ('ACCESSORY',  'Accessories',              'Remotes, cabling, power supplies', 30),
+    ('TV',         'Television Sets',          'Television sets issued or held as stock', 40)
+ON DUPLICATE KEY UPDATE code = code;
+INSERT INTO asset_types (parent_id, code, name, description, sort_order)
+SELECT p.id, c.code, c.name, c.description, c.sort_order FROM (
+              SELECT 'STB' AS parent, 'STB-DTT' AS code, 'DTT Set-Top Box' AS name, 'Terrestrial (DVB-T2) decoder' AS description, 11 AS sort_order
+    UNION ALL SELECT 'STB', 'STB-DTH', 'Satellite (DTH) Set-Top Box', 'Direct-to-home satellite decoder', 12
+    UNION ALL SELECT 'RECEPTION', 'DISH', 'Satellite Dish', 'Dish antenna for DTH reception', 21
+    UNION ALL SELECT 'RECEPTION', 'LNB', 'LNB', 'Low-noise block downconverter', 22
+    UNION ALL SELECT 'RECEPTION', 'UHF-ANT', 'UHF Antenna', 'Outdoor / indoor antenna for DTT', 23
+    UNION ALL SELECT 'ACCESSORY', 'REMOTE', 'Remote Control', 'Set-top box remote control', 31
+    UNION ALL SELECT 'ACCESSORY', 'INSTALL-KIT', 'Installation Kit', 'Coax cable, F-connectors, brackets', 32
+    UNION ALL SELECT 'ACCESSORY', 'PSU', 'Power Supply', 'Set-top box power adapter', 33
+) c JOIN asset_types p ON p.code = c.parent
+ON DUPLICATE KEY UPDATE code = asset_types.code;
+
+-- Seed: predefined BDM product catalogue (generic items; a super admin adds real makes/models).
+INSERT INTO asset_products (asset_type_id, sku, name, description)
+SELECT t.id, p.sku, p.name, p.description FROM (
+              SELECT 'STB-DTT' AS type_code, 'BDM-STB-DTT-STD' AS sku, 'DTT Set-Top Box — Standard (DVB-T2)' AS name, 'Government-subsidised DTT decoder' AS description
+    UNION ALL SELECT 'STB-DTH', 'BDM-STB-DTH-STD', 'Satellite Set-Top Box — Standard (DTH)', 'Government-subsidised DTH decoder'
+    UNION ALL SELECT 'DISH', 'BDM-DISH-60', 'Satellite Dish 60 cm', 'Offset dish with wall/pole bracket'
+    UNION ALL SELECT 'LNB', 'BDM-LNB-SINGLE', 'Universal Single LNB', 'Ku-band single-output LNB'
+    UNION ALL SELECT 'UHF-ANT', 'BDM-ANT-UHF-OUT', 'Outdoor UHF Antenna', 'Directional UHF antenna for DTT'
+    UNION ALL SELECT 'REMOTE', 'BDM-RC-STB', 'Set-Top Box Remote Control', 'Replacement remote for BDM decoders'
+    UNION ALL SELECT 'INSTALL-KIT', 'BDM-KIT-COAX', 'Installation Kit — Coax & F-connectors', '20 m RG6 coax, connectors, clips'
+    UNION ALL SELECT 'PSU', 'BDM-PSU-12V', 'Set-Top Box Power Supply 12 V', 'Replacement power adapter'
+) p JOIN asset_types t ON t.code = p.type_code
+ON DUPLICATE KEY UPDATE sku = asset_products.sku;
+
+-- Cached beneficiary demographics per location filter (15 minutes, or until
+-- "Refresh figures"), so the report stays quick with millions of beneficiaries.
+CREATE TABLE IF NOT EXISTS bdm_report_cache (
+    cache_key   VARCHAR(64) PRIMARY KEY,
+    payload     LONGTEXT NOT NULL,
+    created_at  DATETIME NOT NULL
+) ENGINE=InnoDB;
+-- The applications list pages by capture date.
+ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_captured_at (captured_at);
+
 -- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------

@@ -71,9 +71,15 @@ if ($where) {
     $sql .= ' WHERE ' . implode(' AND ', $where);
 }
 $sql .= ' ORDER BY a.captured_at DESC';
+if (!$singleId && !$batchIds) {
+    // Whole-list export can be millions of rows: stream it straight from the server instead of loading it all.
+    set_time_limit(0);
+    session_write_close();
+    $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
+}
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
-$rows = $stmt->fetchAll();
+$rows = ($singleId || $batchIds) ? $stmt->fetchAll() : $stmt;
 
 $headers = [
     'Reference', 'First Name', 'Surname', 'ID Number', 'ID Capture Method', 'Latitude', 'Longitude',
@@ -100,7 +106,7 @@ function indigent_export_row(array $a): array
 if ($singleId && $rows) {
     $filenameBase = 'indigent_' . $rows[0]['reference_code'];
 } elseif ($batchIds) {
-    $filenameBase = 'indigent_selected_' . count($rows) . '_' . date('Y-m-d');
+    $filenameBase = 'indigent_selected_' . count($batchIds) . '_' . date('Y-m-d');
 } else {
     $filenameBase = 'indigent_applications_' . date('Y-m-d');
 }

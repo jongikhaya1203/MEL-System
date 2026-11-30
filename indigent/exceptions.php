@@ -1,9 +1,11 @@
 <?php
 /**
  * Indigent Applications > Exception report — registry-import rows with missing or
- * invalid data. Each row (or all rows in view) can be accepted as it is (imported,
- * with its gaps recorded on the application) or moved to the cleansing queue.
- * Downloadable as CSV with every original column plus an Issues column.
+ * invalid data. Rows can be accepted as they are (imported, gaps recorded on the
+ * application), moved to the cleansing queue, or re-checked against a different set
+ * of required fields. Built for batches of millions of rows: the field summary comes
+ * from running counts (indigent_import_issue_counts), "all rows" actions run in
+ * resumable steps through import_registry_api.php, and the CSV download streams.
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
@@ -14,7 +16,7 @@ require_role(['admin', 'manager']);
 
 $fields = indigent_registry_fields();
 $batchId = (int)($_GET['batch'] ?? $_POST['batch'] ?? 0);
-$field = (string)($_GET['field'] ?? '');
+$field = (string)($_GET['field'] ?? $_POST['field'] ?? '');
 if (!isset($fields[$field])) {
     $field = '';
 }
@@ -31,38 +33,31 @@ if ($field !== '') {
 }
 $filterQs = http_build_query(array_filter(['batch' => $batchId ?: null, 'field' => $field ?: null]));
 
-// --- Actions: accept as is / move to cleansing ------------------------------
+// --- Actions on ticked rows (one page at most; "all rows" actions go through the API) ---
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
-    set_time_limit(0);
     $action = $_POST['action'] ?? '';
-    if (!in_array($action, ['accept', 'cleanse'], true)) {
+    $ids = array_slice(array_values(array_filter(array_map('intval', (array)($_POST['ids'] ?? [])))), 0, 500);
+    if (!in_array($action, ['accept', 'cleanse'], true) || !$ids) {
+        flash('error', 'Tick at least one row first.');
         redirect("/indigent/exceptions.php?$filterQs");
     }
-    if (($_POST['scope'] ?? '') === 'all') {
-        $stmt = $pdo->prepare("SELECT r.* FROM indigent_import_rows r WHERE $where ORDER BY r.id");
-        $stmt->execute($params);
-    } else {
-        $ids = array_values(array_filter(array_map('intval', (array)($_POST['ids'] ?? []))));
-        if (!$ids) {
-            flash('error', 'Tick at least one row first.');
-            redirect("/indigent/exceptions.php?$filterQs");
-        }
-        $stmt = $pdo->prepare("SELECT r.* FROM indigent_import_rows r WHERE r.status = 'exception' AND r.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY r.id');
-        $stmt->execute($ids);
-    }
+    $stmt = $pdo->prepare("SELECT r.* FROM indigent_import_rows r WHERE r.status = 'exception' AND r.id IN (" . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY r.id');
+    $stmt->execute($ids);
     $targets = $stmt->fetchAll();
     $userId = (int)current_user()['id'];
 
+    $pdo->beginTransaction();
     if ($action === 'cleanse') {
         $move = $pdo->prepare("UPDATE indigent_import_rows SET status = 'cleansing', resolution = 'moved_to_cleansing', resolved_by = ?, resolved_at = NOW() WHERE id = ? AND status = 'exception'");
         foreach ($targets as $t) {
             $move->execute([$userId, $t['id']]);
+            indigent_registry_counts_row($pdo, (int)$t['batch_id'], (int)$t['id'], json_decode($t['issues'] ?? '[]', true) ?: [], -1);
         }
+        $pdo->commit();
         flash('success', count($targets) . ' row(s) moved to the cleansing queue.');
     } else {
         $ok = 0; $rej = 0; $notes = [];
-        $pdo->beginTransaction();
         foreach ($targets as $t) {
             $r = indigent_registry_resolve_row($pdo, $t, 'accepted_as_is', $userId);
             if ($r['status'] === 'imported') {
@@ -81,18 +76,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     redirect("/indigent/exceptions.php?$filterQs");
 }
 
-// --- CSV download -------------------------------------------------------------
+// --- CSV download (streamed, unbuffered — works for millions of rows) ----------------
 if (($_GET['download'] ?? '') === 'csv') {
-    $stmt = $pdo->prepare("SELECT r.*, b.file_name FROM indigent_import_rows r JOIN indigent_import_batches b ON b.id = r.batch_id WHERE $where ORDER BY r.batch_id, r.source_row_no");
+    set_time_limit(0);
+    session_write_close();
+    $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
+    $stmt = $pdo->prepare("SELECT r.batch_id, r.source_row_no, r.issues, r.data FROM indigent_import_rows r WHERE $where ORDER BY r.id");
     $stmt->execute($params);
     header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="indigent_exception_report_' . date('Y-m-d') . '.csv"');
+    header('Content-Disposition: attachment; filename="indigent_exception_report_' . ($batchId ? "batch{$batchId}_" : '') . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, array_merge(['Batch', 'File', 'Row', 'Issues'], array_keys($fields)));
+    fputcsv($out, array_merge(['Batch', 'Row', 'Issues'], array_keys($fields)));
     while ($r = $stmt->fetch()) {
         $d = json_decode($r['data'], true) ?: [];
-        $line = [$r['batch_id'], $r['file_name'], $r['source_row_no'], indigent_registry_issue_summary(json_decode($r['issues'] ?? '[]', true) ?: [])];
+        $line = [$r['batch_id'], $r['source_row_no'], indigent_registry_issue_summary(json_decode($r['issues'] ?? '[]', true) ?: [])];
         foreach (array_keys($fields) as $f) {
             $line[] = $d[$f] ?? '';
         }
@@ -102,38 +100,61 @@ if (($_GET['download'] ?? '') === 'csv') {
     exit;
 }
 
-// --- Page data ------------------------------------------------------------------
+// --- Page data ----------------------------------------------------------------------
 $batches = $pdo->query(
-    "SELECT b.id, b.file_name, b.imported_at, b.total_rows, u.full_name,
-            SUM(r.status = 'exception') AS exc, SUM(r.status = 'cleansing') AS cln,
-            SUM(r.status = 'imported') AS imp, SUM(r.status = 'rejected') AS rej, SUM(r.status = 'discarded') AS dis
+    "SELECT b.id, b.file_name, b.imported_at, b.total_rows, b.status, b.created_count, b.updated_count, b.checked_fields, u.full_name,
+            cs.built
      FROM indigent_import_batches b
      JOIN users u ON u.id = b.imported_by
-     LEFT JOIN indigent_import_rows r ON r.batch_id = b.id
-     GROUP BY b.id ORDER BY b.id DESC LIMIT 15"
+     LEFT JOIN indigent_import_count_state cs ON cs.batch_id = b.id
+     WHERE b.status <> 'cancelled' OR b.total_rows > 0
+     ORDER BY b.id DESC LIMIT 15"
 )->fetchAll();
-
-// Field-level summary: how many exception rows miss / have invalid data in each column.
-$summaryWhere = "status = 'exception'" . ($batchId > 0 ? ' AND batch_id = ' . $batchId : '');
-$fieldCounts = [];
-foreach ($pdo->query("SELECT issues FROM indigent_import_rows WHERE $summaryWhere") as $r) {
-    foreach (json_decode($r['issues'] ?? '[]', true) ?: [] as $i) {
-        $fieldCounts[$i['field']][$i['problem']] = ($fieldCounts[$i['field']][$i['problem']] ?? 0) + 1;
+$byStatus = [];
+if ($batches) {
+    $ids = implode(',', array_map(fn($b) => (int)$b['id'], $batches));
+    foreach ($pdo->query("SELECT batch_id, status, COUNT(*) c FROM indigent_import_rows WHERE batch_id IN ($ids) GROUP BY batch_id, status") as $r) {
+        $byStatus[$r['batch_id']][$r['status']] = (int)$r['c'];
     }
+}
+$selBatch = null;
+foreach ($batches as $b) {
+    if ((int)$b['id'] === $batchId) {
+        $selBatch = $b;
+    }
+}
+
+// Field summary from the running counts. Batches whose counts aren't built yet are built by the page (JS).
+$needBuild = [];
+foreach ($batches as $b) {
+    if (($batchId === 0 || (int)$b['id'] === $batchId) && (int)$b['built'] !== 1 && ($byStatus[$b['id']]['exception'] ?? 0) > 0) {
+        $needBuild[] = (int)$b['id'];
+    }
+}
+$fieldCounts = [];
+$countSql = 'SELECT field, problem, SUM(pending) n FROM indigent_import_issue_counts' . ($batchId ? ' WHERE batch_id = ' . $batchId : '') . ' GROUP BY field, problem HAVING n > 0';
+foreach ($pdo->query($countSql) as $r) {
+    $fieldCounts[$r['field']][$r['problem']] = (int)$r['n'];
 }
 uksort($fieldCounts, fn($a, $b) => array_sum($fieldCounts[$b]) <=> array_sum($fieldCounts[$a]));
 
-$countStmt = $pdo->prepare("SELECT COUNT(*) FROM indigent_import_rows r WHERE $where");
-$countStmt->execute($params);
-$total = (int)$countStmt->fetchColumn();
+// Total rows in view: index count without a field filter; from the counts with one.
+if ($field === '') {
+    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM indigent_import_rows r WHERE $where");
+    $countStmt->execute($params);
+    $total = (int)$countStmt->fetchColumn();
+} else {
+    $total = $needBuild ? null : array_sum($fieldCounts[$field] ?? []);
+}
 $perPage = 100;
 $page = max(1, (int)($_GET['page'] ?? 1));
-$pages = max(1, (int)ceil($total / $perPage));
-$page = min($page, $pages);
-$listStmt = $pdo->prepare("SELECT r.*, b.file_name FROM indigent_import_rows r JOIN indigent_import_batches b ON b.id = r.batch_id WHERE $where ORDER BY r.batch_id DESC, r.source_row_no LIMIT $perPage OFFSET " . (($page - 1) * $perPage));
+$listStmt = $pdo->prepare("SELECT r.* FROM indigent_import_rows r WHERE $where ORDER BY r.id LIMIT " . ($perPage + 1) . ' OFFSET ' . (($page - 1) * $perPage));
 $listStmt->execute($params);
 $rows = $listStmt->fetchAll();
+$hasNext = count($rows) > $perPage;
+$rows = array_slice($rows, 0, $perPage);
 $pending = indigent_registry_pending_counts($pdo);
+$recheckDefault = $selBatch ? (json_decode($selBatch['checked_fields'] ?? '[]', true) ?: []) : [];
 
 $pageTitle = 'Import exception report';
 include __DIR__ . '/../includes/header.php';
@@ -141,13 +162,20 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1>Import exception report</h1>
-        <p class="subtitle">Imported rows with missing or invalid data &mdash; accept them as they are, or move them for cleansing</p>
+        <p class="subtitle">Imported rows with missing or invalid data &mdash; accept them as they are, move them for cleansing, or re-check them with different required fields</p>
     </div>
     <div class="actions-row" style="margin:0;">
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/import_registry.php">Import another file</a>
-        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/cleansing.php">Cleansing queue (<?= $pending['cleansing'] ?>)</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/cleansing.php">Cleansing queue (<?= number_format($pending['cleansing']) ?>)</a>
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/list.php">Applications</a>
     </div>
+</div>
+
+<div class="card" id="bulkCard" style="display:none;">
+    <h2 id="bulkTitle">Working&hellip;</h2>
+    <div class="prog"><div id="bulkBar"></div></div>
+    <p id="bulkStats" class="hint"></p>
+    <p class="hint">Keep this page open. If it is interrupted, run the same action again &mdash; rows already handled are not repeated.</p>
 </div>
 
 <?php if ($batches): ?>
@@ -157,18 +185,20 @@ include __DIR__ . '/../includes/header.php';
     <table>
         <thead><tr><th>#</th><th>File</th><th>Imported</th><th>By</th><th>Rows</th><th>Imported</th><th>Rejected</th><th>Awaiting decision</th><th>In cleansing</th><th>Discarded</th><th></th></tr></thead>
         <tbody>
-        <?php foreach ($batches as $b): ?>
-            <tr<?= $b['id'] == $batchId ? ' style="background:#fff8e8;"' : '' ?>>
+        <?php foreach ($batches as $b):
+            $s = $byStatus[$b['id']] ?? [];
+            $imp = (int)$b['created_count'] + (int)$b['updated_count'] + ($s['imported'] ?? 0); ?>
+            <tr<?= (int)$b['id'] === $batchId ? ' style="background:#fff8e8;"' : '' ?>>
                 <td><?= (int)$b['id'] ?></td>
-                <td><?= e($b['file_name']) ?></td>
+                <td><?= e($b['file_name']) ?><?= $b['status'] !== 'done' ? ' <span class="badge badge-progress">' . e($b['status']) . '</span>' : '' ?></td>
                 <td><?= format_datetime($b['imported_at']) ?></td>
                 <td><?= e($b['full_name']) ?></td>
                 <td><?= number_format((int)$b['total_rows']) ?></td>
-                <td><?= number_format((int)$b['imp']) ?></td>
-                <td><?= number_format((int)$b['rej']) ?></td>
-                <td><?= (int)$b['exc'] ? '<span class="badge badge-overdue">' . number_format((int)$b['exc']) . '</span>' : '0' ?></td>
-                <td><?= (int)$b['cln'] ? '<span class="badge badge-progress">' . number_format((int)$b['cln']) . '</span>' : '0' ?></td>
-                <td><?= number_format((int)$b['dis']) ?></td>
+                <td><?= number_format($imp) ?></td>
+                <td><?= number_format($s['rejected'] ?? 0) ?></td>
+                <td><?= ($s['exception'] ?? 0) ? '<span class="badge badge-overdue">' . number_format($s['exception']) . '</span>' : '0' ?></td>
+                <td><?= ($s['cleansing'] ?? 0) ? '<span class="badge badge-progress">' . number_format($s['cleansing']) . '</span>' : '0' ?></td>
+                <td><?= number_format($s['discarded'] ?? 0) ?></td>
                 <td><a href="?batch=<?= (int)$b['id'] ?>">Show</a></td>
             </tr>
         <?php endforeach; ?>
@@ -179,10 +209,15 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php endif; ?>
 
-<?php if ($fieldCounts): ?>
 <div class="card">
     <h2>Fields with missing data<?= $batchId ? ' — batch #' . $batchId : '' ?></h2>
-    <p class="hint" style="margin-top:0;">Rows awaiting a decision, by the column causing the exception. Click a field to show only those rows.</p>
+    <?php if ($needBuild): ?>
+        <p id="buildMsg">Building the field summary for <?= count($needBuild) ?> batch(es)&hellip; <span id="buildPct">0%</span></p>
+        <div class="prog"><div id="buildBar"></div></div>
+    <?php elseif (!$fieldCounts): ?>
+        <p class="hint" style="margin-top:0;">No rows awaiting a decision.</p>
+    <?php else: ?>
+    <p class="hint" style="margin-top:0;">Rows awaiting a decision, by the column causing the exception (a row with several gaps counts under each). Click a field to show only those rows.</p>
     <div class="table-wrap">
     <table>
         <thead><tr><th>Field</th><th>Missing</th><th>Invalid</th><th></th></tr></thead>
@@ -198,23 +233,41 @@ include __DIR__ . '/../includes/header.php';
         </tbody>
     </table>
     </div>
+    <?php endif; ?>
+</div>
+
+<?php if ($selBatch && $selBatch['status'] === 'done' && ($byStatus[$selBatch['id']]['exception'] ?? 0) > 0): ?>
+<div class="card">
+    <h2>Re-check batch #<?= (int)$selBatch['id'] ?> with different required fields</h2>
+    <p class="hint" style="margin-top:0;">If a column is blank for most rows because the source system doesn't hold it, untick it here. Every row awaiting a decision in this batch is checked again: rows that now pass are <strong>imported</strong>, the rest stay on this report with their remaining issues.</p>
+    <div class="actions-row">
+        <button type="button" class="btn btn-sm btn-secondary" data-rc="none">None</button>
+        <button type="button" class="btn btn-sm btn-secondary" data-rc="defaults">Recommended</button>
+    </div>
+    <div class="check-columns" id="recheckBox">
+        <?php foreach ($fields as $name => [$label]): ?>
+            <label title="<?= e($label) ?>"><input type="checkbox" value="<?= e($name) ?>" <?= in_array($name, $recheckDefault, true) ? 'checked' : '' ?>> <?= e($name) ?>
+                <?php if (!empty($fieldCounts[$name]['missing'])): ?><span class="hint">(<?= number_format($fieldCounts[$name]['missing']) ?> blank)</span><?php endif; ?></label>
+        <?php endforeach; ?>
+    </div>
+    <button type="button" class="btn" id="btnRecheck" style="margin-top:12px;">Re-check &amp; import rows that pass</button>
 </div>
 <?php endif; ?>
 
 <div class="card">
-    <h2>Rows awaiting a decision (<?= number_format($total) ?>)<?= $field ? ' — ' . e($field) . ' <a class="hint" href="?' . http_build_query(array_filter(['batch' => $batchId ?: null])) . '">clear field filter</a>' : '' ?></h2>
-    <?php if (!$total): ?>
-        <p>No exceptions waiting. <?= $pending['cleansing'] ? '<a href="' . APP_BASE_URL . '/indigent/cleansing.php">' . $pending['cleansing'] . ' row(s) are in the cleansing queue.</a>' : '' ?></p>
+    <h2>Rows awaiting a decision (<?= $total === null ? '…' : number_format($total) ?>)<?= $field ? ' — ' . e($field) . ' <a class="hint" href="?' . http_build_query(array_filter(['batch' => $batchId ?: null])) . '">clear field filter</a>' : '' ?></h2>
+    <?php if (!$rows): ?>
+        <p>No exceptions waiting<?= $page > 1 ? ' on this page' : '' ?>. <?= $pending['cleansing'] ? '<a href="' . APP_BASE_URL . '/indigent/cleansing.php">' . number_format($pending['cleansing']) . ' row(s) are in the cleansing queue.</a>' : '' ?></p>
     <?php else: ?>
     <form method="post" id="excForm">
         <?= csrf_field() ?>
         <input type="hidden" name="batch" value="<?= $batchId ?>">
-        <input type="hidden" name="scope" id="scope" value="selected">
+        <input type="hidden" name="field" value="<?= e($field) ?>">
         <input type="hidden" name="action" id="action" value="">
         <div class="actions-row">
             <button type="button" class="btn" data-act="accept" data-scope="selected">Accept selected as they are</button>
             <button type="button" class="btn btn-secondary" data-act="cleanse" data-scope="selected">Move selected to cleansing</button>
-            <span class="hint" style="align-self:center;">or for all <?= number_format($total) ?> in this view:</span>
+            <span class="hint" style="align-self:center;">or for every row in this view<?= $total !== null ? ' (' . number_format($total) . ')' : '' ?>:</span>
             <button type="button" class="btn btn-secondary" data-act="accept" data-scope="all">Accept all</button>
             <button type="button" class="btn btn-secondary" data-act="cleanse" data-scope="all">Move all to cleansing</button>
             <a class="btn btn-secondary" href="?<?= $filterQs ? $filterQs . '&' : '' ?>download=csv">Download report (CSV)</a>
@@ -232,7 +285,7 @@ include __DIR__ . '/../includes/header.php';
                     <td><?= e($d['ReferenceNumber'] ?? '') ?: '<span class="hint">—</span>' ?></td>
                     <td><?= e(trim(($d['FirstName'] ?? '') . ' ' . ($d['LastName'] ?? ''))) ?: '<span class="hint">—</span>' ?></td>
                     <td><?= e($d['IDNumber'] ?? '') ?: '<span class="hint">—</span>' ?></td>
-                    <td><?= e(implode(', ', array_filter([$d['Area'] ?? '', $d['Local_Municipality'] ?? '', $d['Province2'] ?: ($d['Province'] ?? '')]))) ?></td>
+                    <td><?= e(implode(', ', array_filter([$d['Area'] ?? '', $d['Local_Municipality'] ?? '', ($d['Province2'] ?? '') ?: ($d['Province'] ?? '')]))) ?></td>
                     <td>
                         <?php foreach ($issues as $i): ?>
                             <span class="badge <?= $i['problem'] === 'missing' ? 'badge-progress' : 'badge-overdue' ?>" title="<?= e($i['detail']) ?>" style="margin:1px 0;"><?= e($i['problem'] === 'missing' ? $i['field'] : $i['field'] . ' ✗') ?></span>
@@ -246,41 +299,138 @@ include __DIR__ . '/../includes/header.php';
     </form>
     <p class="hint"><span class="badge badge-progress">Field</span> = blank &nbsp; <span class="badge badge-overdue">Field ✗</span> = invalid value (hover for detail).
         <strong>Accept as is</strong> imports the row now and records its gaps on the application (flagged “Data gaps” in the list). <strong>Move to cleansing</strong> holds it in the <a href="<?= APP_BASE_URL ?>/indigent/cleansing.php">cleansing queue</a> to be corrected first.</p>
-    <?php if ($pages > 1): ?>
-        <div class="actions-row">
-            <?php for ($p = 1; $p <= $pages; $p++): ?>
-                <?php if ($p === $page): ?><strong style="padding:5px 8px;"><?= $p ?></strong>
-                <?php elseif ($p <= 3 || $p > $pages - 3 || abs($p - $page) <= 2): ?><a class="btn btn-sm btn-secondary" href="?<?= $filterQs ? $filterQs . '&' : '' ?>page=<?= $p ?>"><?= $p ?></a>
-                <?php elseif (abs($p - $page) === 3): ?><span>…</span><?php endif; ?>
-            <?php endfor; ?>
-        </div>
-    <?php endif; ?>
+    <div class="actions-row">
+        <?php if ($page > 1): ?><a class="btn btn-sm btn-secondary" href="?<?= $filterQs ? $filterQs . '&' : '' ?>page=<?= $page - 1 ?>">&larr; Previous</a><?php endif; ?>
+        <span class="hint" style="align-self:center;">Page <?= $page ?><?= $total ? ' of ' . number_format(max(1, (int)ceil($total / $perPage))) : '' ?></span>
+        <?php if ($hasNext): ?><a class="btn btn-sm btn-secondary" href="?<?= $filterQs ? $filterQs . '&' : '' ?>page=<?= $page + 1 ?>">Next &rarr;</a><?php endif; ?>
+    </div>
     <?php endif; ?>
 </div>
 
+<style>
+    .prog { height: 14px; background: #eef2f5; border-radius: 7px; overflow: hidden; margin: 4px 0 12px; }
+    .prog > div { height: 100%; width: 0; background: var(--orange, #f29900); transition: width .3s ease; }
+    .check-columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; margin-top: 12px; font-size: 13px; }
+    .check-columns label { display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 0; }
+</style>
 <script>
 (function () {
-    var form = document.getElementById('excForm');
-    if (!form) { return; }
-    var selAll = document.getElementById('selAll');
-    selAll.addEventListener('change', function () {
-        form.querySelectorAll('.rowcb').forEach(function (cb) { cb.checked = selAll.checked; });
-    });
-    var total = <?= $total ?>;
-    form.querySelectorAll('[data-act]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            var act = btn.getAttribute('data-act'), scope = btn.getAttribute('data-scope');
-            var n = scope === 'all' ? total : form.querySelectorAll('.rowcb:checked').length;
-            if (!n) { alert('Tick at least one row first.'); return; }
-            var msg = act === 'accept'
-                ? 'Import ' + n + ' row(s) as they are, with their missing/invalid data recorded on each application?'
-                : 'Move ' + n + ' row(s) to the cleansing queue?';
-            if (!confirm(msg)) { return; }
-            document.getElementById('action').value = act;
-            document.getElementById('scope').value = scope;
-            form.submit();
+    var API = '<?= APP_BASE_URL ?>/indigent/import_registry_api.php';
+    var CSRF = <?= json_encode(csrf_token()) ?>;
+    var BATCH = <?= $batchId ?>, FIELD = <?= json_encode($field) ?>, TOTAL = <?= json_encode($total) ?>;
+    var NEED_BUILD = <?= json_encode($needBuild) ?>;
+    var DEFAULTS = <?= json_encode(indigent_registry_default_checked()) ?>;
+    var $ = function (id) { return document.getElementById(id); };
+    function nf(n) { return Number(n || 0).toLocaleString(); }
+    function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+    function post(action, batch, fields) {
+        var fd = new FormData();
+        Object.keys(fields || {}).forEach(function (k) {
+            [].concat(fields[k]).forEach(function (v) { fd.append(k, v); });
+        });
+        return fetch(API + '?action=' + action + '&batch=' + batch, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': CSRF }, body: fd })
+            .then(function (r) { return r.text().then(function (t) {
+                var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Server error (HTTP ' + r.status + ')'); }
+                if (j.error) { throw new Error(j.error); }
+                return j;
+            }); });
+    }
+
+    // Build missing field summaries, then reload.
+    (async function () {
+        if (!NEED_BUILD.length) { return; }
+        for (var i = 0; i < NEED_BUILD.length; i++) {
+            var errors = 0;
+            while (true) {
+                var s;
+                try { s = await post('counts', NEED_BUILD[i]); errors = 0; } catch (e) { if (++errors > 4) { $('buildMsg').textContent = 'Could not build the summary: ' + e.message; return; } await sleep(3000); continue; }
+                var pct = Math.round(((i + (s.percent || 0) / 100) / NEED_BUILD.length) * 100);
+                $('buildBar').style.width = pct + '%';
+                $('buildPct').textContent = pct + '%';
+                if (s.built) { break; }
+                if (s.waiting) { $('buildMsg').firstChild.textContent = 'The field summary will be built as soon as batch #' + NEED_BUILD[i] + ' finishes importing… '; }
+                if (s.busy || s.waiting) { await sleep(10000); } // another tab is building, or the import is still running
+            }
+        }
+        location.reload();
+    })();
+
+    // Bulk actions over every matching row, in steps.
+    async function bulk(op, extra, title) {
+        $('bulkCard').style.display = '';
+        $('bulkTitle').textContent = title;
+        window.scrollTo(0, 0);
+        window.onbeforeunload = function () { return 'Still working.'; };
+        var cursor = 0, sums = { processed: 0, imported: 0, rejected: 0, moved: 0, remaining_exceptions: 0 }, errors = 0;
+        try {
+            while (true) {
+                var s;
+                try {
+                    s = await post('bulk', BATCH, Object.assign({ op: op, field: FIELD, cursor: cursor }, extra || {}));
+                    errors = 0;
+                } catch (e) {
+                    if (++errors > 4) { throw e; }
+                    await sleep(3000);
+                    continue;
+                }
+                cursor = s.cursor;
+                Object.keys(sums).forEach(function (k) { sums[k] += s[k] || 0; });
+                if (TOTAL) { $('bulkBar').style.width = Math.min(100, Math.round(sums.processed / TOTAL * 100)) + '%'; }
+                $('bulkStats').textContent = nf(sums.processed) + (TOTAL ? ' of ' + nf(TOTAL) : '') + ' rows handled: ' + nf(sums.imported) + ' imported, '
+                    + nf(sums.rejected) + ' rejected (duplicates), ' + nf(sums.moved) + ' moved to cleansing'
+                    + (op === 'recheck' ? ', ' + nf(sums.remaining_exceptions) + ' still need a decision' : '') + '.';
+                if (s.done) { break; }
+            }
+            $('bulkBar').style.width = '100%';
+            $('bulkTitle').textContent = 'Done';
+            window.onbeforeunload = null;
+            setTimeout(function () { location.reload(); }, 1500);
+        } catch (e) {
+            window.onbeforeunload = null;
+            $('bulkTitle').textContent = 'Stopped: ' + e.message;
+        }
+    }
+
+    var form = $('excForm');
+    if (form) {
+        $('selAll').addEventListener('change', function () {
+            form.querySelectorAll('.rowcb').forEach(function (cb) { cb.checked = $('selAll').checked; });
+        });
+        form.querySelectorAll('[data-act]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var act = btn.getAttribute('data-act'), scope = btn.getAttribute('data-scope');
+                if (scope === 'all') {
+                    var n = TOTAL === null ? 'all matching' : nf(TOTAL);
+                    if (!confirm(act === 'accept'
+                        ? 'Import ' + n + ' row(s) as they are, with their missing/invalid data recorded on each application?'
+                        : 'Move ' + n + ' row(s) to the cleansing queue?')) { return; }
+                    bulk(act, {}, act === 'accept' ? 'Accepting rows as they are…' : 'Moving rows to cleansing…');
+                    return;
+                }
+                var k = form.querySelectorAll('.rowcb:checked').length;
+                if (!k) { alert('Tick at least one row first.'); return; }
+                if (!confirm(act === 'accept' ? 'Import ' + k + ' row(s) as they are?' : 'Move ' + k + ' row(s) to the cleansing queue?')) { return; }
+                $('action').value = act;
+                form.submit();
+            });
+        });
+    }
+
+    document.querySelectorAll('[data-rc]').forEach(function (b) {
+        b.addEventListener('click', function () {
+            var mode = b.getAttribute('data-rc');
+            document.querySelectorAll('#recheckBox input').forEach(function (cb) { cb.checked = mode === 'defaults' && DEFAULTS.indexOf(cb.value) !== -1; });
         });
     });
+    if ($('btnRecheck')) {
+        $('btnRecheck').addEventListener('click', function () {
+            var checked = [].slice.call(document.querySelectorAll('#recheckBox input:checked')).map(function (cb) { return cb.value; });
+            if (!confirm('Re-check every row awaiting a decision in batch #' + BATCH + ' with ' + checked.length + ' required field(s), and import the rows that pass?')) { return; }
+            FIELD = '';
+            bulk('recheck', { 'checked[]': checked }, 'Re-checking batch #' + BATCH + '…');
+        });
+    }
 })();
 </script>
 

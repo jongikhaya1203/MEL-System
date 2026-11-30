@@ -44,15 +44,15 @@ function indigent_registry_fields(): array
         'TownOrCity'                    => ['Town or city', 'addr_town', 'text', 150],
         'Province'                      => ['Province (address)', 'addr_province', 'province', 50],
         'PostalCode2'                   => ['Postal code 2', 'postal_code2', 'text', 10],
-        'Affidavit'                     => ['Affidavit', 'affidavit', 'text', 20],
+        'Affidavit'                     => ['Affidavit', 'affidavit', 'text', 255],
         'AffidavitPath'                 => ['Affidavit path', 'affidavit_path', 'text', 500],
-        'Payslip'                       => ['Payslip', 'payslip', 'text', 20],
+        'Payslip'                       => ['Payslip', 'payslip', 'text', 255],
         'PayslipPath'                   => ['Payslip path', 'payslip_path', 'text', 500],
-        'Profofaddress'                 => ['Proof of address', 'proof_of_address', 'text', 20],
+        'Profofaddress'                 => ['Proof of address', 'proof_of_address', 'text', 255],
         'ProfofaddressPath'             => ['Proof of address path', 'proof_of_address_path', 'text', 500],
         'ReferenceNumber'               => ['Reference number', 'reference_code', 'text', 50],
         'DateSubmitted'                 => ['Date submitted', 'date_submitted', 'date', 0],
-        'TvLicense'                     => ['TV licence', 'tv_license', 'text', 50],
+        'TvLicense'                     => ['TV licence', 'tv_license', 'text', 255],
         'TvLicensePath'                 => ['TV licence path', 'tv_license_path', 'text', 500],
         'Declaration'                   => ['Declaration', 'declaration', 'text', 50],
         'Grantdescription'              => ['Grant description', 'grant_description', 'text', 255],
@@ -133,18 +133,17 @@ function indigent_province_canonical(string $raw): ?string
 }
 
 /**
- * Turns the raw sheet (header row first) into [source row number => [SourceColumn => value]].
- * Returns null and sets $error if the header row isn't recognised. $unknown receives
- * file headers that aren't registry columns; $absent the registry columns not in the file.
+ * Maps a header row to [file column index => SourceColumn]. Returns null and sets $error if the
+ * header isn't recognised. $unknown receives file headers that aren't registry columns; $absent
+ * the registry columns not in the file.
  */
-function indigent_registry_map_rows(array $allRows, ?string &$error, array &$unknown, array &$absent): ?array
+function indigent_registry_header_map(array $header, ?string &$error, array &$unknown, array &$absent): ?array
 {
     $fields = indigent_registry_fields();
     $lookup = [];
     foreach (array_keys($fields) as $name) {
         $lookup[indigent_registry_norm_header($name)] = $name;
     }
-    $header = array_shift($allRows) ?? [];
     $colMap = [];
     $unknown = [];
     foreach ($header as $i => $h) {
@@ -164,19 +163,23 @@ function indigent_registry_map_rows(array $allRows, ?string &$error, array &$unk
         return null;
     }
     $absent = array_values(array_diff(array_keys($fields), $colMap));
+    return $colMap;
+}
 
-    $rows = [];
-    foreach ($allRows as $idx => $row) {
-        if (count(array_filter($row, fn($v) => trim((string)$v) !== '')) === 0) {
-            continue;
+/** One file row => normalised [SourceColumn => value], or null for a fully blank row. */
+function indigent_registry_row_data(array $row, array $colMap): ?array
+{
+    $data = array_fill_keys(array_keys(indigent_registry_fields()), '');
+    $any = false;
+    foreach ($colMap as $i => $name) {
+        $v = trim((string)($row[$i] ?? ''));
+        if ($v !== '' && !mb_check_encoding($v, 'UTF-8')) {
+            $v = mb_convert_encoding($v, 'UTF-8', 'Windows-1252'); // CSVs saved by Excel as "ANSI"
         }
-        $data = array_fill_keys(array_keys($fields), '');
-        foreach ($colMap as $i => $name) {
-            $data[$name] = trim((string)($row[$i] ?? ''));
-        }
-        $rows[$idx + 2] = indigent_registry_normalise($data); // +2: 1-based plus the header row
+        $data[$name] = $v;
+        $any = $any || $v !== '';
     }
-    return $rows;
+    return $any ? indigent_registry_normalise($data) : null;
 }
 
 /** Light, lossless clean-ups: restore leading zeros Excel strips from IDs/phones, canonical province names. */
@@ -207,6 +210,8 @@ function indigent_registry_normalise(array $data): array
             }
         } elseif ($type === 'province' && $v !== '') {
             $v = indigent_province_canonical($v) ?? $v;
+        } elseif ($type === 'date' && $v !== '' && indigent_registry_is_null_date($v)) {
+            $v = ''; // "0" / 0000-00-00 = no date in the source system
         }
         $data[$name] = $v;
     }
@@ -233,6 +238,9 @@ function indigent_registry_issues(array $data, array $checked): array
     $issues = [];
     foreach (indigent_registry_fields() as $name => [$label, , $type, $max]) {
         $v = trim((string)($data[$name] ?? ''));
+        if ($type === 'date' && $v !== '' && indigent_registry_is_null_date($v)) {
+            $v = ''; // rows staged before "0 = no date" was recognised
+        }
         if ($v === '') {
             if (in_array($name, $checked, true)) {
                 $issues[] = ['field' => $name, 'problem' => 'missing', 'detail' => "$label is blank"];
@@ -320,7 +328,7 @@ function indigent_registry_columns(array $d): array
     $cols['monthly_income'] = $income ?? 0;
     $cols['grant_value'] = indigent_registry_money($d['GrantValue'] ?? '');
     foreach (['DateSubmitted' => 'date_submitted', 'GrantDate' => 'grant_date', 'DOD' => 'date_of_death', 'DHADateVerified' => 'dha_verified_date'] as $src => $col) {
-        $cols[$col] = ($d[$src] ?? '') !== '' ? parse_import_date_or_serial($d[$src]) : null;
+        $cols[$col] = ($d[$src] ?? '') !== '' && !indigent_registry_is_null_date($d[$src]) ? parse_import_date_or_serial($d[$src]) : null;
     }
 
     // Required (NOT NULL) application columns — blank rather than NULL when accepted with gaps.
@@ -363,7 +371,6 @@ function indigent_registry_import_row(PDO $pdo, array $data, array $issues, stri
     $cols = indigent_registry_columns($data);
     $cols['data_issues'] = $issues ? mb_substr(indigent_registry_issue_summary($issues), 0, 65000) : null;
     $cols['import_batch_id'] = $batchId;
-    $cols['source_row'] = json_encode($data, JSON_UNESCAPED_UNICODE);
 
     $ref = mb_substr(trim((string)($data['ReferenceNumber'] ?? '')), 0, 50);
     if ($ref !== '') {
@@ -416,7 +423,498 @@ function indigent_registry_resolve_row(PDO $pdo, array $stagedRow, string $resol
     $pdo->prepare(
         'UPDATE indigent_import_rows SET status = ?, resolution = ?, outcome_note = ?, application_id = ?, issues = ?, resolved_by = ?, resolved_at = NOW() WHERE id = ?'
     )->execute([$result['status'], $resolution, mb_substr($result['note'], 0, 500), $result['application_id'], json_encode($issues), $userId, $stagedRow['id']]);
+    if (($stagedRow['status'] ?? '') === 'exception') {
+        // The row has left the exception report: take its (stored) issues out of the field summary.
+        indigent_registry_counts_row($pdo, (int)$stagedRow['batch_id'], (int)$stagedRow['id'], json_decode($stagedRow['issues'] ?? '[]', true) ?: [], -1);
+    }
     return $result;
+}
+
+// ---------------------------------------------------------------------------
+// Large-file pipeline: chunked upload (import_registry_api.php) -> optional
+// streaming .xlsx -> .csv conversion -> resumable, time-boxed processing steps.
+// Nothing ever holds the whole file in memory.
+// ---------------------------------------------------------------------------
+
+defined('INDIGENT_IMPORT_DIR') || define('INDIGENT_IMPORT_DIR', __DIR__ . '/../storage/indigent_imports/');
+
+/** Streams the first worksheet of an .xlsx to a CSV file, row by row (XMLReader). */
+function indigent_xlsx_to_csv(string $xlsxPath, string $csvPath): void
+{
+    $zip = new ZipArchive();
+    if ($zip->open($xlsxPath) !== true) {
+        throw new RuntimeException('Could not open the uploaded file as an Excel workbook.');
+    }
+    $sheetPath = 'xl/worksheets/sheet1.xml';
+    $workbook = $zip->getFromName('xl/workbook.xml');
+    $rels = $zip->getFromName('xl/_rels/workbook.xml.rels');
+    if ($workbook !== false && $rels !== false) {
+        $targets = [];
+        foreach ((new SimpleXMLElement($rels))->Relationship as $rel) {
+            $targets[(string)$rel['Id']] = ltrim(preg_replace('#^/?xl/#', '', (string)$rel['Target']), '/');
+        }
+        foreach ((new SimpleXMLElement($workbook))->sheets->sheet as $s) {
+            $rid = (string)$s->attributes('http://schemas.openxmlformats.org/officeDocument/2006/relationships')['id'];
+            if (isset($targets[$rid])) {
+                $sheetPath = 'xl/' . $targets[$rid];
+            }
+            break; // first sheet only
+        }
+    }
+    $hasShared = $zip->locateName('xl/sharedStrings.xml') !== false;
+    if ($zip->locateName($sheetPath) === false) {
+        $zip->close();
+        throw new RuntimeException('Could not find a worksheet in the uploaded file.');
+    }
+    $zip->close();
+
+    $base = 'zip://' . str_replace('\\', '/', realpath($xlsxPath)) . '#';
+    $shared = [];
+    if ($hasShared) {
+        $r = new XMLReader();
+        $r->open($base . 'xl/sharedStrings.xml', null, LIBXML_NONET | LIBXML_COMPACT);
+        // Walk sibling <si> elements: next() after expand() already lands on the following <si>.
+        while ($r->read() && !($r->nodeType === XMLReader::ELEMENT && $r->localName === 'si')) {
+        }
+        while ($r->nodeType === XMLReader::ELEMENT && $r->localName === 'si') {
+            $text = '';
+            foreach ($r->expand()->getElementsByTagName('t') as $t) {
+                if ($t->parentNode->localName !== 'rPh') { // skip phonetic hints
+                    $text .= $t->textContent;
+                }
+            }
+            $shared[] = $text;
+            if (!$r->next('si')) {
+                break;
+            }
+        }
+        $r->close();
+    }
+
+    $out = fopen($csvPath, 'w');
+    $r = new XMLReader();
+    $r->open($base . $sheetPath, null, LIBXML_NONET | LIBXML_COMPACT);
+    while ($r->read() && !($r->nodeType === XMLReader::ELEMENT && $r->localName === 'row')) {
+    }
+    while ($r->nodeType === XMLReader::ELEMENT && $r->localName === 'row') {
+        $rowEl = $r->expand();
+        $cells = [];
+        $next = 0;
+        foreach ($rowEl->childNodes as $c) {
+            if (!$c instanceof DOMElement || $c->localName !== 'c') {
+                continue;
+            }
+            $ref = $c->getAttribute('r');
+            $idx = $ref !== '' ? xlsx_col_to_index($ref) : $next;
+            $next = $idx + 1;
+            $type = $c->getAttribute('t');
+            $v = '';
+            if ($type === 'inlineStr') {
+                $v = $c->textContent;
+            } else {
+                foreach ($c->childNodes as $ch) {
+                    if ($ch instanceof DOMElement && $ch->localName === 'v') {
+                        $v = $ch->textContent;
+                    }
+                }
+                if ($type === 's') {
+                    $v = $shared[(int)$v] ?? '';
+                }
+            }
+            $cells[$idx] = $v;
+        }
+        $line = [];
+        $max = $cells ? max(array_keys($cells)) : -1;
+        for ($i = 0; $i <= $max; $i++) {
+            $line[] = $cells[$i] ?? '';
+        }
+        fputcsv($out, $line, ',', '"', '');
+        if (!$r->next('row')) {
+            break;
+        }
+    }
+    $r->close();
+    fclose($out);
+}
+
+/** Guesses the CSV delimiter from the header line. */
+function indigent_detect_delimiter(string $line): string
+{
+    $best = ',';
+    $bestCount = 0;
+    foreach ([',', ';', "\t", '|'] as $d) {
+        $n = substr_count($line, $d);
+        if ($n > $bestCount) {
+            $best = $d;
+            $bestCount = $n;
+        }
+    }
+    return $best;
+}
+
+/** Public progress snapshot of a batch. */
+function indigent_registry_batch_state(PDO $pdo, int $batchId): array
+{
+    $stmt = $pdo->prepare('SELECT id, file_name, status, file_size, bytes_received, csv_size, csv_offset, total_rows, created_count, updated_count, rejected_count, exception_rows, error, header_notes FROM indigent_import_batches WHERE id = ?');
+    $stmt->execute([$batchId]);
+    $b = $stmt->fetch() ?: [];
+    if ($b) {
+        $b['percent'] = $b['status'] === 'done' ? 100 : ((int)$b['csv_size'] > 0 ? round((int)$b['csv_offset'] / (int)$b['csv_size'] * 100, 1) : 0);
+    }
+    return $b;
+}
+
+function indigent_registry_fail_batch(PDO $pdo, int $batchId, string $error): void
+{
+    $pdo->prepare("UPDATE indigent_import_batches SET status = 'failed', error = ?, finished_at = NOW() WHERE id = ?")
+        ->execute([mb_substr($error, 0, 2000), $batchId]);
+}
+
+/**
+ * Runs one time-boxed processing step on a batch (status 'processing'): converts an .xlsx
+ * on the first step, reads the header on the next, then imports rows from csv_offset until
+ * $budget seconds have passed. Each step commits its rows together with the new offset, so
+ * an interrupted import resumes exactly where it stopped. Returns the batch state.
+ */
+function indigent_registry_process_step(PDO $pdo, int $batchId, int $userId, float $budget = 20.0): array
+{
+    $started = microtime(true);
+    $lock = 'indigent_import_' . $batchId;
+    if ((int)$pdo->query('SELECT GET_LOCK(' . $pdo->quote($lock) . ', 0)')->fetchColumn() !== 1) {
+        return ['busy' => true] + indigent_registry_batch_state($pdo, $batchId);
+    }
+    try {
+        $stmt = $pdo->prepare('SELECT * FROM indigent_import_batches WHERE id = ?');
+        $stmt->execute([$batchId]);
+        $b = $stmt->fetch();
+        if (!$b || $b['status'] !== 'processing') {
+            return indigent_registry_batch_state($pdo, $batchId);
+        }
+        $dir = INDIGENT_IMPORT_DIR;
+
+        // Step A: make sure there is a CSV to read.
+        if (!$b['csv_file']) {
+            $ext = strtolower(pathinfo($b['file_name'], PATHINFO_EXTENSION));
+            if ($ext === 'xlsx') {
+                set_time_limit(0);
+                ini_set('memory_limit', '2048M');
+                $csvName = pathinfo($b['stored_file'], PATHINFO_FILENAME) . '.csv';
+                indigent_xlsx_to_csv($dir . $b['stored_file'], $dir . $csvName);
+                @unlink($dir . $b['stored_file']);
+            } else {
+                $csvName = $b['stored_file'];
+            }
+            $pdo->prepare('UPDATE indigent_import_batches SET csv_file = ?, csv_size = ? WHERE id = ?')
+                ->execute([$csvName, filesize($dir . $csvName), $batchId]);
+            return indigent_registry_batch_state($pdo, $batchId) + ['phase' => 'converted'];
+        }
+
+        $fh = fopen($dir . $b['csv_file'], 'r');
+        if (!$fh) {
+            throw new RuntimeException('The uploaded file is no longer on the server — please import it again.');
+        }
+
+        // Step B: header row.
+        if (!$b['col_map']) {
+            $first = (string)fgets($fh);
+            if (str_starts_with($first, "\xFF\xFE") || str_starts_with($first, "\xFE\xFF")) {
+                throw new RuntimeException('The file is saved as UTF-16 ("Unicode text"). In Excel use Save As → "CSV UTF-8" or Excel Workbook (.xlsx).');
+            }
+            $delim = indigent_detect_delimiter($first);
+            rewind($fh);
+            $header = fgetcsv($fh, 0, $delim, '"', '') ?: [];
+            $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string)($header[0] ?? ''));
+            $err = null;
+            $unknown = [];
+            $absent = [];
+            $colMap = indigent_registry_header_map($header, $err, $unknown, $absent);
+            if ($colMap === null) {
+                throw new RuntimeException($err);
+            }
+            $notes = [];
+            if ($unknown) {
+                $notes[] = 'Ignored unrecognised column(s): ' . implode(', ', array_slice($unknown, 0, 15)) . (count($unknown) > 15 ? '…' : '');
+            }
+            if ($absent) {
+                $notes[] = 'Not in the file (left blank): ' . implode(', ', array_slice($absent, 0, 15)) . (count($absent) > 15 ? '…' : '');
+            }
+            $pdo->prepare('UPDATE indigent_import_batches SET delimiter = ?, col_map = ?, header_notes = ?, csv_offset = ? WHERE id = ?')
+                ->execute([$delim, json_encode($colMap), $notes ? implode('. ', $notes) . '.' : null, ftell($fh), $batchId]);
+            fclose($fh);
+            return indigent_registry_batch_state($pdo, $batchId) + ['phase' => 'header'];
+        }
+
+        // Step C: rows.
+        $colMap = array_map('strval', json_decode($b['col_map'], true));
+        $checked = json_decode($b['checked_fields'] ?? '[]', true) ?: [];
+        fseek($fh, (int)$b['csv_offset']);
+        $stage = $pdo->prepare(
+            'INSERT INTO indigent_import_rows (batch_id, source_row_no, data, issues, status, resolution, outcome_note, application_id, resolved_by, resolved_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $read = 0; $created = 0; $updated = 0; $rejected = 0; $exceptions = 0;
+        $tally = [];
+        $rowNo = (int)$b['total_rows'] + 1; // header is row 1
+        $eof = false;
+        $pdo->beginTransaction();
+        while (true) {
+            if ($read % 200 === 0 && microtime(true) - $started > $budget) {
+                break;
+            }
+            $row = fgetcsv($fh, 0, $b['delimiter'] ?: ',', '"', '');
+            if ($row === false) {
+                $eof = true;
+                break;
+            }
+            $read++;
+            $rowNo++;
+            $data = indigent_registry_row_data($row, $colMap);
+            if ($data === null) {
+                continue;
+            }
+            $issues = indigent_registry_issues($data, $checked);
+            $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+            if ($issues) {
+                $exceptions++;
+                $tally = indigent_registry_tally($issues, 1, $tally);
+                $stage->execute([$batchId, $rowNo, $json, json_encode($issues), 'exception', null, null, null, null, null]);
+                continue;
+            }
+            $r = indigent_registry_import_row($pdo, $data, [], $b['mode'], $userId, $batchId);
+            if ($r['status'] === 'imported') {
+                str_starts_with($r['note'], 'Updated') ? $updated++ : $created++;
+            } else {
+                $rejected++;
+                $stage->execute([$batchId, $rowNo, $json, '[]', 'rejected', 'clean', mb_substr($r['note'], 0, 500), $r['application_id'], $userId, date('Y-m-d H:i:s')]);
+            }
+        }
+        $offset = ftell($fh);
+        fclose($fh);
+        $pdo->prepare(
+            'UPDATE indigent_import_batches SET csv_offset = ?, total_rows = total_rows + ?, created_count = created_count + ?, updated_count = updated_count + ?,
+                    rejected_count = rejected_count + ?, exception_rows = exception_rows + ?, clean_rows = clean_rows + ? WHERE id = ?'
+        )->execute([$offset, $read, $created, $updated, $rejected, $exceptions, $created + $updated + $rejected, $batchId]);
+        $built = $pdo->prepare('SELECT built FROM indigent_import_count_state WHERE batch_id = ?');
+        $built->execute([$batchId]);
+        if ((int)$built->fetchColumn() === 1) {
+            indigent_registry_counts_add($pdo, $batchId, $tally); // new batches keep their field summary live
+        }
+        $pdo->commit();
+
+        if ($eof) {
+            $pdo->prepare("UPDATE indigent_import_batches SET status = 'done', csv_offset = csv_size, finished_at = NOW() WHERE id = ?")->execute([$batchId]);
+            $s = indigent_registry_batch_state($pdo, $batchId);
+            log_import_run($pdo, 'indigent_registry', $b['mode'], $b['file_name'], null, null, (int)$s['total_rows'],
+                (int)$s['created_count'], (int)$s['updated_count'], (int)$s['rejected_count'], (int)$s['exception_rows'],
+                [['row' => 'all', 'outcome' => 'summary', 'reason' => 'See Indigent Applications > Exception report, batch #' . $batchId]], $userId);
+            @unlink($dir . $b['csv_file']);
+        }
+        return indigent_registry_batch_state($pdo, $batchId);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        indigent_registry_fail_batch($pdo, $batchId, $e->getMessage());
+        return indigent_registry_batch_state($pdo, $batchId);
+    } finally {
+        $pdo->query('SELECT RELEASE_LOCK(' . $pdo->quote($lock) . ')');
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pending issue counts (exception-report field summary) and bulk actions that
+// scale to millions of staged rows: everything runs in resumable, time-boxed
+// steps driven by the browser, like the import itself.
+// ---------------------------------------------------------------------------
+
+/** True for the "no date" placeholders source systems write: 0, 0000-00-00, 00/00/0000 (optionally with 00:00 time). */
+function indigent_registry_is_null_date(string $v): bool
+{
+    $v = trim($v);
+    return $v === '0' || preg_match('#^0{1,4}[-/.]0{1,2}[-/.]0{1,4}( 0{1,2}:0{2}(:0{2}(\.0+)?)?)?$#', $v) === 1;
+}
+
+/** Adds a list of issues to a [field => [problem => n]] tally, scaled by $sign. */
+function indigent_registry_tally(array $issues, int $sign = 1, array $into = []): array
+{
+    foreach ($issues as $i) {
+        $into[$i['field']][$i['problem']] = ($into[$i['field']][$i['problem']] ?? 0) + $sign;
+    }
+    return $into;
+}
+
+/** Applies a tally to a batch's pending issue counts. */
+function indigent_registry_counts_add(PDO $pdo, int $batchId, array $tally): void
+{
+    $stmt = $pdo->prepare(
+        'INSERT INTO indigent_import_issue_counts (batch_id, field, problem, pending) VALUES (?, ?, ?, GREATEST(0, ?))
+         ON DUPLICATE KEY UPDATE pending = GREATEST(0, pending + VALUES(pending))'
+    );
+    $neg = $pdo->prepare('UPDATE indigent_import_issue_counts SET pending = GREATEST(0, pending + ?) WHERE batch_id = ? AND field = ? AND problem = ?');
+    foreach ($tally as $field => $byProblem) {
+        foreach ($byProblem as $problem => $n) {
+            if ($n > 0) {
+                $stmt->execute([$batchId, $field, $problem, $n]);
+            } elseif ($n < 0) {
+                $neg->execute([$n, $batchId, $field, $problem]);
+            }
+        }
+    }
+}
+
+/** Whether a staged row is already reflected in its batch's counts (built, or behind the rebuild scan). */
+function indigent_registry_counts_live(PDO $pdo, int $batchId, int $rowId): bool
+{
+    $s = $pdo->prepare('SELECT built, scan_id FROM indigent_import_count_state WHERE batch_id = ?');
+    $s->execute([$batchId]);
+    $st = $s->fetch();
+    return $st && ((int)$st['built'] === 1 || $rowId <= (int)$st['scan_id']);
+}
+
+/** Adds (+1) or removes (-1) one staged row's issues from the pending counts, if counted. */
+function indigent_registry_counts_row(PDO $pdo, int $batchId, int $rowId, array $issues, int $sign): void
+{
+    if ($issues && indigent_registry_counts_live($pdo, $batchId, $rowId)) {
+        indigent_registry_counts_add($pdo, $batchId, indigent_registry_tally($issues, $sign));
+    }
+}
+
+/**
+ * One time-boxed step of (re)building a batch's pending counts by scanning its exception rows.
+ * Used for batches imported before counts existed. Returns ['built' => bool, 'percent' => float].
+ */
+function indigent_registry_counts_rebuild_step(PDO $pdo, int $batchId, float $budget = 15.0): array
+{
+    $started = microtime(true);
+    $lock = 'indigent_counts_' . $batchId;
+    if ((int)$pdo->query('SELECT GET_LOCK(' . $pdo->quote($lock) . ', 0)')->fetchColumn() !== 1) {
+        return ['built' => false, 'busy' => true, 'percent' => 0];
+    }
+    try {
+        $s = $pdo->prepare('SELECT built, scan_id FROM indigent_import_count_state WHERE batch_id = ?');
+        $s->execute([$batchId]);
+        $st = $s->fetch();
+        if ($st && (int)$st['built'] === 1) {
+            return ['built' => true, 'percent' => 100];
+        }
+        $bs = $pdo->prepare('SELECT status FROM indigent_import_batches WHERE id = ?');
+        $bs->execute([$batchId]);
+        if (in_array($bs->fetchColumn(), ['uploading', 'processing'], true)) {
+            return ['built' => false, 'waiting' => true, 'percent' => 0]; // build once the import has finished writing rows
+        }
+        if (!$st) {
+            $pdo->prepare('DELETE FROM indigent_import_issue_counts WHERE batch_id = ?')->execute([$batchId]);
+            $pdo->prepare('INSERT INTO indigent_import_count_state (batch_id, built, scan_id) VALUES (?, 0, 0)')->execute([$batchId]);
+            $st = ['built' => 0, 'scan_id' => 0];
+        }
+        $scanId = (int)$st['scan_id'];
+        $maxStmt = $pdo->prepare("SELECT MAX(id) FROM indigent_import_rows WHERE status = 'exception' AND batch_id = ?");
+        $maxStmt->execute([$batchId]);
+        $maxId = (int)$maxStmt->fetchColumn();
+        $sel = $pdo->prepare("SELECT id, issues FROM indigent_import_rows WHERE status = 'exception' AND batch_id = ? AND id > ? ORDER BY id LIMIT 2000 LOCK IN SHARE MODE");
+        $finished = false;
+        while (microtime(true) - $started < $budget) {
+            $pdo->beginTransaction();
+            $sel->execute([$batchId, $scanId]);
+            $rows = $sel->fetchAll();
+            $tally = [];
+            foreach ($rows as $r) {
+                $tally = indigent_registry_tally(json_decode($r['issues'] ?? '[]', true) ?: [], 1, $tally);
+                $scanId = (int)$r['id'];
+            }
+            indigent_registry_counts_add($pdo, $batchId, $tally);
+            $pdo->prepare('UPDATE indigent_import_count_state SET scan_id = ? WHERE batch_id = ?')->execute([$scanId, $batchId]);
+            $pdo->commit();
+            if (count($rows) < 2000) {
+                $status = $pdo->prepare('SELECT status FROM indigent_import_batches WHERE id = ?');
+                $status->execute([$batchId]);
+                if (!in_array($status->fetchColumn(), ['uploading', 'processing'], true)) {
+                    $pdo->prepare('UPDATE indigent_import_count_state SET built = 1 WHERE batch_id = ?')->execute([$batchId]);
+                    $finished = true;
+                }
+                break;
+            }
+        }
+        return ['built' => $finished, 'percent' => $finished ? 100 : ($maxId > 0 ? round(min($scanId, $maxId) / $maxId * 100, 1) : 0)];
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        return ['built' => false, 'error' => $e->getMessage(), 'percent' => 0];
+    } finally {
+        $pdo->query('SELECT RELEASE_LOCK(' . $pdo->quote($lock) . ')');
+    }
+}
+
+/**
+ * One time-boxed step of a bulk exception-report action over every matching row:
+ *   accept  — import each row as it is (gaps recorded on the application)
+ *   cleanse — move each row to the cleansing queue
+ *   recheck — re-evaluate each row against $newChecked (the batch's required fields are
+ *             replaced first); rows that are now clean are imported, the rest stay.
+ * $cursor is the last staged row id handled; pass back the returned cursor until done.
+ */
+function indigent_registry_bulk_step(PDO $pdo, string $op, int $batchId, string $field, int $cursor, int $userId, ?array $newChecked = null, float $budget = 20.0): array
+{
+    $started = microtime(true);
+    $where = "status = 'exception' AND id > ?";
+    $params = [$cursor];
+    if ($batchId > 0) {
+        $where .= ' AND batch_id = ?';
+        $params[] = $batchId;
+    }
+    if ($field !== '') {
+        $where .= ' AND issues LIKE ?';
+        $params[] = '%"field":"' . $field . '"%';
+    }
+    if ($op === 'recheck') {
+        if ($batchId <= 0 || $newChecked === null) {
+            return ['error' => 'Choose a batch to re-check.'];
+        }
+        $pdo->prepare('UPDATE indigent_import_batches SET checked_fields = ? WHERE id = ?')->execute([json_encode(array_values($newChecked)), $batchId]);
+    }
+    $sel = $pdo->prepare("SELECT * FROM indigent_import_rows WHERE $where ORDER BY id LIMIT 250");
+    $move = $pdo->prepare("UPDATE indigent_import_rows SET status = 'cleansing', resolution = 'moved_to_cleansing', resolved_by = ?, resolved_at = NOW() WHERE id = ? AND status = 'exception'");
+    $setIssues = $pdo->prepare('UPDATE indigent_import_rows SET issues = ? WHERE id = ?');
+    $out = ['processed' => 0, 'imported' => 0, 'rejected' => 0, 'moved' => 0, 'remaining_exceptions' => 0, 'done' => false];
+    while (microtime(true) - $started < $budget) {
+        $params[0] = $cursor;
+        $sel->execute($params);
+        $rows = $sel->fetchAll();
+        if (!$rows) {
+            $out['done'] = true;
+            break;
+        }
+        $pdo->beginTransaction();
+        foreach ($rows as $row) {
+            $cursor = (int)$row['id'];
+            $out['processed']++;
+            $old = json_decode($row['issues'] ?? '[]', true) ?: [];
+            if ($op === 'cleanse') {
+                $move->execute([$userId, $row['id']]);
+                indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $old, -1);
+                $out['moved']++;
+                continue;
+            }
+            if ($op === 'recheck') {
+                $new = indigent_registry_issues(json_decode($row['data'], true) ?: [], $newChecked);
+                if ($new) {
+                    if ($new !== $old) {
+                        $setIssues->execute([json_encode($new), $row['id']]);
+                        indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $old, -1);
+                        indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $new, 1);
+                    }
+                    $out['remaining_exceptions']++;
+                    continue;
+                }
+            }
+            $r = indigent_registry_resolve_row($pdo, $row, $op === 'recheck' ? 'clean_on_recheck' : 'accepted_as_is', $userId);
+            $r['status'] === 'imported' ? $out['imported']++ : $out['rejected']++; // resolve_row updates the counts
+        }
+        $pdo->commit();
+    }
+    $out['cursor'] = $cursor;
+    return $out;
 }
 
 /** Pending counts for the list page buttons. */

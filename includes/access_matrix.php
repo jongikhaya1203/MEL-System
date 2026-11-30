@@ -82,6 +82,17 @@ function module_access_definitions(): array
             'Endorse / reject a deliverable' => ['roles' => ['all'], 'note' => 'only users assigned as a signatory of the governance body at the current step of its route'],
             'Configure governance bodies, signatories and approval workflows' => ['roles' => ['super_admin']],
         ]],
+        'BDM Asset Capture (asset register & stock on hand)' => ['key' => 'bdm_assets', 'href' => '/bdm/assets.php',
+            'match' => ['exact' => ['/bdm/assets.php', '/bdm/asset_form.php', '/bdm/asset_import.php', '/bdm/asset_export.php', '/bdm/asset_setup.php', '/bdm/asset_audit.php', '/bdm/asset_audits.php']], 'levels' => [
+            'View register / stock on hand / audit history, export CSV & Excel' => ['roles' => ['all']],
+            'Capture / edit assets (serial scan, GPS)' => ['roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer', 'planner']],
+            'Audit assets (scan serial, confirm or change location)' => ['roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer', 'planner']],
+            'Import assets from CSV / Excel' => ['roles' => ['admin', 'manager']],
+            'Set up asset types, product catalogue and sites' => ['roles' => ['super_admin']],
+        ]],
+        'BDM AI Reporting (beneficiaries, exceptions, demographics)' => ['key' => 'bdm_ai_reporting', 'href' => '/bdm/ai_reporting.php', 'match' => ['exact' => ['/bdm/ai_reporting.php']], 'levels' => [
+            'View dashboard / export exception, cleansing and demographics data' => ['roles' => ['admin', 'manager']],
+        ]],
         'Broadband AI Report (dashboard, PDF & PowerPoint)' => ['key' => 'broadband_ai_report', 'href' => '/broadband/ai_report.php', 'match' => ['exact' => ['/broadband/ai_report.php']], 'levels' => [
             'View dashboard / export PDF & PowerPoint' => ['roles' => ['admin', 'manager']],
         ]],
