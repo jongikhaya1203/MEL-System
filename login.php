@@ -13,7 +13,13 @@ $error = '';
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+// Step 1: the user picks how they are signing in (BDM / Broadband portal or
+// MEL staff); step 2 asks for the credentials. See includes/portal_roles.php.
+$portals = login_portals();
+$portalKey = (string)($_POST['portal'] ?? $_GET['portal'] ?? '');
+$portal = $portals[$portalKey] ?? null;
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $portal) {
     csrf_verify();
     $username = trim($_POST['username'] ?? '');
     $password = $_POST['password'] ?? '';
@@ -27,7 +33,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $minutesLeft = (int)ceil((strtotime($u['locked_until']) - time()) / 60);
         return "This account is temporarily locked after repeated failed attempts. Try again in $minutesLeft minute" . ($minutesLeft === 1 ? '' : 's') . ', or ask an admin to unlock it.';
     };
-    $signIn = function (array $u) use ($pdo) {
+    $signIn = function (array $u) use ($pdo, $portal, $portals, &$error) {
+        // The account must belong to the sign-in option that was chosen.
+        if (!in_array($u['role'], $portal['roles'], true)) {
+            $right = null;
+            foreach ($portals as $p) {
+                if (in_array($u['role'], $p['roles'], true)) {
+                    $right = $p['label'];
+                }
+            }
+            $error = "This isn't a {$portal['label']} account." . ($right ? " Go back and choose \u{201C}$right\u{201D} to sign in." : '');
+            return;
+        }
         $pdo->prepare('UPDATE users SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW() WHERE id = ?')->execute([$u['id']]);
         login_user($u);
         redirect('/index.php');
@@ -77,15 +94,46 @@ $pageTitle = 'Log in';
 include __DIR__ . '/includes/header.php';
 ?>
 <?php $settings = get_site_settings($pdo); ?>
+<?php if (!$portal): ?>
+<div class="login-wrap is-portals">
+    <h1><?= e($settings['site_name']) ?></h1>
+    <p class="subtitle">How are you signing in? Choose your access, then enter your username and password.</p>
+    <?php
+    $groups = [];
+    foreach ($portals as $key => $p) {
+        $groups[$p['programme']][$key] = $p;
+    }
+    $groupTitles = ['BDM' => 'BDM — Broadcasting Digital Migration', 'Broadband' => 'Broadband Connectivity', 'USAASA MEL' => 'USAASA MEL System'];
+    ?>
+    <?php foreach ($groups as $programme => $items): ?>
+        <div class="portal-group">
+            <h2><?= e($groupTitles[$programme] ?? $programme) ?></h2>
+            <div class="portal-grid">
+                <?php foreach ($items as $key => $p): ?>
+                    <a class="portal-tile" href="?portal=<?= e($key) ?>">
+                        <strong><?= e($p['label']) ?></strong>
+                        <span><?= e($p['summary']) ?></span>
+                    </a>
+                <?php endforeach; ?>
+            </div>
+        </div>
+    <?php endforeach; ?>
+</div>
+<?php else: ?>
 <div class="login-wrap">
     <h1><?= e($settings['site_name']) ?></h1>
     <p class="subtitle"><?= e($settings['tagline'] ?? 'Monitoring, Evaluation & Learning') ?></p>
     <div class="card">
+        <div class="portal-chosen">
+            <span>Signing in as <strong><?= e($portal['label']) ?></strong></span>
+            <a href="<?= APP_BASE_URL ?>/login.php">Change</a>
+        </div>
         <?php if ($error): ?>
             <div class="alert alert-error"><?= e($error) ?></div>
         <?php endif; ?>
-        <form method="post" novalidate>
+        <form method="post" action="<?= APP_BASE_URL ?>/login.php" novalidate>
             <?= csrf_field() ?>
+            <input type="hidden" name="portal" value="<?= e($portalKey) ?>">
             <div class="field">
                 <label for="username">Username</label>
                 <input type="text" id="username" name="username" required autofocus autocomplete="username">
@@ -99,4 +147,5 @@ include __DIR__ . '/includes/header.php';
         </form>
     </div>
 </div>
+<?php endif; ?>
 <?php include __DIR__ . '/includes/footer.php'; ?>

@@ -463,9 +463,9 @@ include __DIR__ . '/includes/header.php';
 </div>
 
 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
-    <h3 style="margin:0;">Indigent Applications</h3>
+    <h3 style="margin:0;">Beneficiary Applications</h3>
     <?php if (in_array(current_user()['role'], ['admin', 'manager', 'field_worker', 'indigent_capturer'], true)): ?>
-        <a class="btn btn-orange" href="<?= APP_BASE_URL ?>/indigent/form.php">+ New Indigent Beneficiary Application</a>
+        <a class="btn btn-orange" href="<?= APP_BASE_URL ?>/indigent/form.php">+ New Beneficiary Application</a>
     <?php endif; ?>
 </div>
 <div class="stats-grid">

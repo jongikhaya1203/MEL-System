@@ -13,7 +13,7 @@ require_once __DIR__ . '/../includes/functions.php';
 require_super_admin();
 $me = current_user();
 
-$ROLES = ['admin', 'manager', 'viewer', 'field_worker', 'back_office', 'approver', 'indigent_capturer', 'planner'];
+$ROLES = array_merge(['admin', 'manager', 'viewer', 'field_worker', 'back_office', 'approver', 'indigent_capturer', 'planner'], array_keys(portal_roles()));
 $tabs = ['users' => 'Directory users', 'grant' => 'Search & grant access', 'mappings' => 'Group → role mappings', 'connection' => 'Connection', 'audit' => 'Audit log'];
 $tab = isset($tabs[$_GET['tab'] ?? '']) ? $_GET['tab'] : 'users';
 $back = fn(string $t, string $extra = '') => redirect('/users/directory.php?tab=' . $t . $extra);

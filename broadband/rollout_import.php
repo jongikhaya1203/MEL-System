@@ -17,8 +17,8 @@ if (!empty($_GET['template'])) {
     header('Content-Disposition: attachment; filename="broadband_rollout_sites_template.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['Site Name', 'District Municipality', 'Local Municipality', 'GPS Coordinates', 'Village/Town', 'Contact Details']);
-    fputcsv($out, ['Example Primary School', 'OR Tambo District Municipality', 'King Sabata Dalindyebo', '-31.5889, 28.7844', 'Mthatha', 'Mr J Dlamini (Principal) 082 123 4567']);
+    fputcsv($out, ['Site Name', 'Province', 'District Municipality', 'Local Municipality', 'GPS Coordinates', 'Village/Town', 'Contact Details']);
+    fputcsv($out, ['Example Primary School', 'Eastern Cape', 'OR Tambo District Municipality', 'King Sabata Dalindyebo', '-31.5889, 28.7844', 'Mthatha', 'Mr J Dlamini (Principal) 082 123 4567']);
     fclose($out);
     exit;
 }
@@ -29,6 +29,7 @@ function rollout_import_field(string $header): ?string
     $k = preg_replace('/[^a-z]/', '', strtolower($header));
     $map = [
         'site_name'  => ['sitename', 'site', 'name'],
+        'province'   => ['province', 'prov', 'provincename'],
         'district'   => ['districtmunicipality', 'districtmun', 'district', 'dm'],
         'local'      => ['localmunicipality', 'localmun', 'local', 'lm', 'municipality'],
         'gps'        => ['gpscoordinates', 'gpscoordinate', 'gps', 'coordinates', 'latitude', 'lat', 'gpslatitude'],
@@ -70,11 +71,67 @@ function rollout_import_section_municipality(string $heading): ?array
     return count($hits) === 1 ? $hits[0] : null;
 }
 
+/** A province typed in a file ("KZN", "Kwazulu Natal", "Gauteng Province") => its canonical name, or null. */
+function rollout_import_province(string $text): ?string
+{
+    $k = preg_replace('/[^a-z]/', '', strtolower(preg_replace('/\bprovince\b/i', '', $text)));
+    $abbr = ['ec' => 'Eastern Cape', 'fs' => 'Free State', 'gp' => 'Gauteng', 'gt' => 'Gauteng', 'kzn' => 'KwaZulu-Natal', 'kn' => 'KwaZulu-Natal',
+             'lp' => 'Limpopo', 'lim' => 'Limpopo', 'mp' => 'Mpumalanga', 'nc' => 'Northern Cape', 'nw' => 'North West', 'wc' => 'Western Cape'];
+    if (isset($abbr[$k])) {
+        return $abbr[$k];
+    }
+    foreach (sa_provinces() as $p) {
+        if (preg_replace('/[^a-z]/', '', strtolower($p)) === $k) {
+            return $p;
+        }
+    }
+    return null;
+}
+
+/** Validates the import area chosen on the form; each level is optional but must sit under the one above. */
+function rollout_import_area(string $province, string $district, string $local): ?array
+{
+    $area = ['province' => null, 'district' => null, 'local' => null];
+    if ($province === '') {
+        return ($district === '' && $local === '') ? $area : null;
+    }
+    if (!in_array($province, sa_provinces(), true)) {
+        return null;
+    }
+    $area['province'] = $province;
+    if ($district === '') {
+        return $local === '' ? $area : null;
+    }
+    foreach (sa_municipal_structure()[$province] ?? [] as $row) {
+        if ($row['district'] === $district) {
+            $area['district'] = $district;
+            if ($local === '') {
+                return $area;
+            }
+            if (in_array($local, $row['locals'], true)) {
+                $area['local'] = $local;
+                return $area;
+            }
+        }
+    }
+    return null;
+}
+
 $results = null;
-$projects =$pdo->query('SELECT id, project_name FROM projects ORDER BY project_name')->fetchAll();
+// Only Broadband projects (Broadcasting Digital Migration projects belong to BDM).
+$projects = $pdo->query("SELECT id, project_name FROM projects WHERE programme = 'Broadband Connectivity' ORDER BY project_name")->fetchAll();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
+    // Import area: identifies the province / district / municipality the file covers. Rows without their own
+    // municipality are placed there; rows whose municipality lies outside it are not imported.
+    $area = rollout_import_area(trim((string)($_POST['province'] ?? '')), trim((string)($_POST['district_municipality'] ?? '')),
+        trim((string)($_POST['local_municipality'] ?? '')));
+    if ($area === null) {
+        flash('error', 'The import area is not valid — choose a province, then (optionally) a district in it and a municipality in that district.');
+        redirect('/broadband/rollout_import.php');
+    }
+    $areaLabel = implode(' › ', array_filter([$area['province'], $area['district'], $area['local']]));
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     // 'auto' = put each site under its own province's "<Province> Connectivity Rollout" project.
     $autoProject = ($_POST['project_id'] ?? '') === 'auto';
@@ -121,6 +178,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $created = 0; $updated = 0; $duplicates = 0; $invalid = 0;
+    $areaCounts = []; // province => district => local => ['created' => n, 'updated' => n]
     $rowDetails = [];
     $userId = (int)current_user()['id'];
     $seenInFile = [];
@@ -226,10 +284,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($get('district') === '' && $get('local') === '' && $sectionMuni) {
             $muni = $sectionMuni + ['notes' => []];
             $notes[] = 'municipality taken from the section heading above it';
+        } elseif ($get('district') === '' && $get('local') === '' && $areaLabel !== '') {
+            $muni = $area + ['notes' => ['location taken from the selected import area']];
         } else {
             $muni = sa_match_municipality($get('district'), $get('local'));
         }
+        // A Province column fills in the province where the municipality didn't give one.
+        if ($get('province') !== '') {
+            $rowProv = rollout_import_province($get('province'));
+            if ($rowProv === null) {
+                $muni['notes'][] = 'province "' . $get('province') . '" not recognised';
+            } elseif ($muni['province'] === null) {
+                $muni['province'] = $rowProv;
+            } elseif ($muni['province'] !== $rowProv) {
+                $muni['notes'][] = "the Province column says $rowProv but {$muni['local']} is in {$muni['province']}";
+            }
+        }
+        if ($muni['province'] === null && $area['province'] !== null) {
+            $muni['province'] = $area['province'];
+            $muni['notes'][] = 'province taken from the selected import area';
+        }
         $notes = array_merge($notes, $muni['notes']);
+
+        // Rows outside the selected import area are not imported.
+        $outside = null;
+        if ($area['province'] !== null && $muni['province'] !== $area['province']) {
+            $outside = 'province ' . ($muni['province'] ?? 'unknown');
+        } elseif ($area['district'] !== null && $muni['district'] !== null && sa_municipality_key($muni['district']) !== sa_municipality_key($area['district'])) {
+            $outside = 'district ' . $muni['district'];
+        } elseif ($area['local'] !== null && $muni['local'] !== null && sa_municipality_key($muni['local']) !== sa_municipality_key($area['local'])) {
+            $outside = 'municipality ' . $muni['local'];
+        }
+        if ($outside !== null) {
+            $invalid++;
+            $rowDetails[] = ['row' => $line, 'outcome' => 'invalid', 'reason' => "\"$siteName\" is in $outside — outside the selected import area ($areaLabel), not imported."];
+            continue;
+        }
+        if ($area['district'] !== null && $muni['district'] === null) {
+            $muni['district'] = $area['district'];
+        }
+        if ($area['local'] !== null && $muni['local'] === null) {
+            $muni['local'] = $area['local'];
+        }
         $town = $get('town') !== '' ? mb_substr($get('town'), 0, 255) : null;
         $contact = $get('contact') !== '' ? mb_substr($get('contact'), 0, 255) : null;
 
@@ -275,6 +371,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->prepare('UPDATE broadband_rollout_sites SET ' . implode(', ', array_map(fn($c) => "$c = ?", array_keys($set))) . ' WHERE id = ?')
                 ->execute([...array_values($set), $existing['id']]);
             $updated++;
+            $areaCounts[$muni['province'] ?? '(none)'][$muni['district'] ?? '(none)'][$muni['local'] ?? '(none)']['updated'] = 1
+                + ($areaCounts[$muni['province'] ?? '(none)'][$muni['district'] ?? '(none)'][$muni['local'] ?? '(none)']['updated'] ?? 0);
             $rowDetails[] = ['row' => $line, 'outcome' => 'updated', 'reason' => "updated {$existing['reference_code']} (status and pre-assessment untouched).$noteText"];
             continue;
         }
@@ -292,6 +390,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $pdo->prepare('INSERT INTO broadband_rollout_sites (' . implode(', ', array_keys($fields)) . ') VALUES ('
             . implode(', ', array_fill(0, count($fields), '?')) . ')')->execute(array_values($fields));
         $created++;
+        $areaCounts[$muni['province'] ?? '(none)'][$muni['district'] ?? '(none)'][$muni['local'] ?? '(none)']['created'] = 1
+            + ($areaCounts[$muni['province'] ?? '(none)'][$muni['district'] ?? '(none)'][$muni['local'] ?? '(none)']['created'] ?? 0);
         $rowDetails[] = ['row' => $line, 'outcome' => 'created', 'reason' => "registered as {$fields['reference_code']}" . ($muni['province'] ? " ({$muni['province']})" : '') . ".$noteText"];
     }
   }
@@ -300,7 +400,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     log_import_run($pdo, 'broadband_rollout', $mode, (string)($file['name'] ?? ''), null, null,
         $total, $created, $updated, $duplicates, $invalid, $rowDetails, $userId);
 
-    $results = compact('created', 'updated', 'duplicates', 'invalid', 'rowDetails', 'mode', 'projectName');
+    ksort($areaCounts);
+    $results = compact('created', 'updated', 'duplicates', 'invalid', 'rowDetails', 'mode', 'projectName', 'areaCounts', 'areaLabel');
     $results['unmapped'] = array_keys($unmapped);
     $results['sheets'] = $multiSheet ? $sheetSummary : [];
 }
@@ -325,6 +426,27 @@ include __DIR__ . '/../includes/header.php';
         <strong><?= $results['duplicates'] ?></strong> duplicates rejected,
         <strong><?= $results['invalid'] ?></strong> invalid.
     </p>
+    <p class="hint">Import area: <strong><?= $results['areaLabel'] !== '' ? e($results['areaLabel']) : 'All of South Africa (taken from each row)' ?></strong></p>
+    <?php if ($results['areaCounts']): ?>
+        <h3>Imported by province, district and municipality</h3>
+        <div class="table-wrap">
+        <table>
+            <thead><tr><th>Province</th><th>District municipality</th><th>Local municipality</th><th>Registered</th><th>Updated</th></tr></thead>
+            <tbody>
+            <?php foreach ($results['areaCounts'] as $prov => $districts):
+                ksort($districts);
+                foreach ($districts as $dist => $locals):
+                    ksort($locals);
+                    foreach ($locals as $loc => $n): ?>
+                <tr>
+                    <td><?= e($prov) ?></td><td><?= e($dist) ?></td><td><?= e($loc) ?></td>
+                    <td><?= (int)($n['created'] ?? 0) ?></td><td><?= (int)($n['updated'] ?? 0) ?></td>
+                </tr>
+            <?php endforeach; endforeach; endforeach; ?>
+            </tbody>
+        </table>
+        </div>
+    <?php endif; ?>
     <?php if ($results['sheets']): ?>
         <p class="hint">Sheets read: <?= e(implode('; ', $results['sheets'])) ?>.</p>
     <?php endif; ?>
@@ -357,7 +479,7 @@ include __DIR__ . '/../includes/header.php';
     <h2>Upload a file</h2>
     <p class="hint" style="margin-top:0;">
         The first row must be the column headings. Columns are matched by name, in any order:
-        <strong>Site Name</strong> (required), <strong>District Municipality</strong>, <strong>Local Municipality</strong>,
+        <strong>Site Name</strong> (required), <strong>Province</strong>, <strong>District Municipality</strong>, <strong>Local Municipality</strong>,
         <strong>GPS Coordinates</strong>, <strong>Village/Town</strong>, <strong>Contact Details</strong>.
     </p>
     <ul class="hint">
@@ -376,6 +498,28 @@ include __DIR__ . '/../includes/header.php';
             <div class="field full">
                 <label for="import_file">CSV or Excel (.xlsx) file</label>
                 <input type="file" id="import_file" name="import_file" accept=".csv,.xlsx" required>
+            </div>
+            <div class="field full">
+                <label style="margin-bottom:0;">Import area &mdash; the province, district and municipality this file covers</label>
+                <p class="hint" style="margin-top:2px;">Optional. Rows with no municipality of their own are placed in the area chosen here;
+                    rows whose municipality lies outside it are not imported and are listed below. Leave blank to take each row's own location.</p>
+            </div>
+            <div class="field">
+                <label for="province">Province</label>
+                <select id="province" name="province">
+                    <option value="">All provinces (from each row)</option>
+                    <?php foreach (sa_provinces() as $p): ?>
+                        <option value="<?= e($p) ?>"><?= e($p) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="field">
+                <label for="district_municipality">District municipality</label>
+                <select id="district_municipality" name="district_municipality"></select>
+            </div>
+            <div class="field">
+                <label for="local_municipality">Local municipality</label>
+                <select id="local_municipality" name="local_municipality"></select>
             </div>
             <div class="field">
                 <label for="project_id">Project these sites belong to</label>
@@ -400,5 +544,15 @@ include __DIR__ . '/../includes/header.php';
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/broadband/rollout_list.php">Cancel</a>
     </form>
 </div>
+
+<script src="<?= APP_BASE_URL ?>/assets/js/broadband_forms.js"></script>
+<script>
+BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNESCAPED_UNICODE) ?>, {});
+// Choosing a province picks its own Connectivity Rollout project when the project is still unset.
+document.getElementById('province').addEventListener('change', function () {
+    var proj = document.getElementById('project_id');
+    if (proj.value === '' && this.value !== '') { proj.value = 'auto'; }
+});
+</script>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

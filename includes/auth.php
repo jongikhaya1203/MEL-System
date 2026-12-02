@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/portal_roles.php';
 
 function current_user(): ?array
 {
@@ -24,6 +25,24 @@ function require_login(): void
         exit;
     }
 
+    // Programme portal accounts (BDM / Broadband — includes/portal_roles.php)
+    // only reach their own pages; the dashboard sends them to their home page.
+    $relPath = substr($_SERVER['SCRIPT_NAME'], strlen(APP_BASE_URL));
+    $portal = $user['portal_role'] ?? null;
+    if ($portal && !portal_path_allowed($portal, $relPath)) {
+        $home = portal_roles()[$portal]['home'];
+        if ($relPath === '/index.php') {
+            header('Location: ' . APP_BASE_URL . $home);
+            exit;
+        }
+        http_response_code(403);
+        $label = htmlspecialchars(portal_roles()[$portal]['label'], ENT_QUOTES, 'UTF-8');
+        die('<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>No access</title>'
+            . '<link rel="stylesheet" href="' . APP_BASE_URL . '/assets/css/style.css"></head><body><main class="container"><div class="card" style="max-width:560px;margin:60px auto;">'
+            . '<h1>No access</h1><p>A ' . $label . ' account can\'t open this page.</p>'
+            . '<a class="btn" href="' . APP_BASE_URL . $home . '">Go to my home page</a></div></main></body></html>');
+    }
+
     // Per-user module denial override — enforced here so every existing
     // require_role() call (which always calls require_login() first) is
     // protected automatically, with no per-file sweep. $GLOBALS is used
@@ -32,7 +51,6 @@ function require_login(): void
     // See includes/access_matrix.php for module_key_for_path()/is_module_denied().
     $pdo = $GLOBALS['pdo'] ?? null;
     if ($pdo instanceof PDO) {
-        $relPath = substr($_SERVER['SCRIPT_NAME'], strlen(APP_BASE_URL));
         $moduleKey = module_key_for_path($relPath);
         if ($moduleKey !== null && is_module_denied($pdo, $user['id'], $moduleKey)) {
             http_response_code(403);
@@ -81,7 +99,10 @@ function login_user(array $user): void
         'id' => (int)$user['id'],
         'username' => $user['username'],
         'full_name' => $user['full_name'],
-        'role' => $user['role'],
+        // A portal role (bdm_auditor, broadband_installer, ...) acts with its base
+        // role's permissions; 'portal_role' limits which pages it can reach.
+        'role' => portal_base_role($user['role']),
+        'portal_role' => is_portal_role($user['role']) ? $user['role'] : null,
         'is_super_admin' => (bool)($user['is_super_admin'] ?? false),
         'auth_source' => $user['auth_source'] ?? 'local',
         'must_change_password' => (bool)($user['must_change_password'] ?? false),

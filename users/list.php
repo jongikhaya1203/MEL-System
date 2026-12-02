@@ -6,7 +6,17 @@ require_once __DIR__ . '/../includes/functions.php';
 require_role(['admin']);
 
 $isSuperAdmin = is_super_admin();
-$ALL_ROLES = ['admin', 'manager', 'viewer', 'field_worker', 'back_office', 'approver', 'indigent_capturer', 'planner'];
+$STAFF_ROLES = ['admin', 'manager', 'viewer', 'field_worker', 'back_office', 'approver', 'indigent_capturer', 'planner'];
+$PORTAL_ROLES = portal_roles();
+$ALL_ROLES = array_merge($STAFF_ROLES, array_keys($PORTAL_ROLES));
+// Role picker groups: MEL staff, then each programme's portal roles.
+$roleGroups = ['MEL staff' => $STAFF_ROLES];
+foreach ($PORTAL_ROLES as $key => $def) {
+    $roleGroups[$def['programme'] === 'BDM' ? 'BDM — Broadcasting Digital Migration' : 'Broadband Connectivity'][] = $key;
+}
+$programmeOf = function (string $role) use ($PORTAL_ROLES): string {
+    return $PORTAL_ROLES[$role]['programme'] ?? 'Staff';
+};
 // A regular admin can manage every role except admin-tier accounts —
 // managing other admins is super-admin-only (see schema.sql's note on
 // users.is_super_admin).
@@ -114,6 +124,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 $users = $pdo->query('SELECT * FROM users ORDER BY created_at DESC')->fetchAll();
+$roleCounts = array_count_values(array_column($users, 'role'));
+$programmeFilter = in_array($_GET['programme'] ?? '', ['Staff', 'BDM', 'Broadband'], true) ? $_GET['programme'] : '';
+if ($programmeFilter !== '') {
+    $users = array_values(array_filter($users, fn($u) => $programmeOf($u['role']) === $programmeFilter));
+}
+// What each role can reach, for the hint under the role picker.
+$roleSummaries = [];
+foreach ($PORTAL_ROLES as $key => $def) {
+    $roleSummaries[$key] = $def['summary'] . ' Signs in with the “' . $def['label'] . '” option and sees only these pages.';
+}
+$roleSummaries += [
+    'admin' => 'Full access to every module and the Administration menu.',
+    'manager' => 'Manages projects, registers, imports and reports across all programmes.',
+    'viewer' => 'Read-only across all modules.',
+    'field_worker' => 'Installer: submits site completions, captures applications and assets, logs allocation progress.',
+    'back_office' => 'Reviewer: verifies submitted site completions.',
+    'approver' => 'Approves verified site completions for payment.',
+    'indigent_capturer' => 'Data Capturer: captures beneficiary applications and assets.',
+    'planner' => 'Dispatches installer allocations and manages the rollout register.',
+];
 
 $pageTitle = 'Users';
 include __DIR__ . '/../includes/header.php';
@@ -121,7 +151,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1>Users</h1>
-        <p class="subtitle">Manage accounts and roles (admin, manager, viewer, installer, reviewer, approver, data capturer, planner)</p>
+        <p class="subtitle">Create accounts for MEL staff and the BDM and Broadband programmes, and grant their access</p>
     </div>
     <?php if ($isSuperAdmin): ?>
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/users/access_review.php">Access Review</a>
@@ -152,11 +182,17 @@ include __DIR__ . '/../includes/header.php';
             </div>
             <div class="field">
                 <label for="role">Role</label>
+                <?php $selectedRole = $editing['role'] ?? ($_GET['role'] ?? 'viewer'); ?>
                 <select id="role" name="role">
-                    <?php foreach ($selectableRoles as $r): ?>
-                        <option value="<?= $r ?>" <?= ($editing['role'] ?? 'viewer') === $r ? 'selected' : '' ?>><?= e(role_label($r)) ?></option>
+                    <?php foreach ($roleGroups as $groupName => $groupRoles): $groupRoles = array_intersect($groupRoles, $selectableRoles); if (!$groupRoles) continue; ?>
+                        <optgroup label="<?= e($groupName) ?>">
+                        <?php foreach ($groupRoles as $r): ?>
+                            <option value="<?= $r ?>" data-summary="<?= e($roleSummaries[$r] ?? '') ?>" <?= $selectedRole === $r ? 'selected' : '' ?>><?= e(role_label($r)) ?></option>
+                        <?php endforeach; ?>
+                        </optgroup>
                     <?php endforeach; ?>
                 </select>
+                <div class="hint" id="roleSummary"><?= e($roleSummaries[$selectedRole] ?? '') ?></div>
             </div>
             <?php if (($editing['auth_source'] ?? 'local') === 'ad'): ?>
             <div class="field">
@@ -192,7 +228,41 @@ include __DIR__ . '/../includes/header.php';
             <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/users/list.php">Cancel</a>
         <?php endif; ?>
     </form>
+    <script>
+    (function () {
+        var sel = document.getElementById('role'), out = document.getElementById('roleSummary');
+        sel.addEventListener('change', function () { out.textContent = sel.options[sel.selectedIndex].getAttribute('data-summary') || ''; });
+    })();
+    </script>
 </div>
+
+<?php if (!$editing): ?>
+<div class="card">
+    <h2>BDM and Broadband access roles</h2>
+    <p class="hint" style="margin-top:0;">These accounts sign in with their own option on the login page and see only the pages listed.
+        Click <strong>Add</strong> to create an account with that role.</p>
+    <div class="table-wrap">
+    <table>
+        <thead><tr><th>Role</th><th>Programme</th><th>Can access</th><th>Users</th><th></th></tr></thead>
+        <tbody>
+        <?php foreach ($PORTAL_ROLES as $key => $def): ?>
+            <tr>
+                <td><strong><?= e($def['label']) ?></strong><div class="hint"><?= e($def['summary']) ?></div></td>
+                <td><?= e($def['programme']) ?></td>
+                <td>
+                    <?php foreach (user_accessible_modules($key, false) as $m): ?>
+                        <div><?= e($m['module']) ?>: <span class="hint"><?= e(implode('; ', $m['levels'])) ?></span></div>
+                    <?php endforeach; ?>
+                </td>
+                <td><?= (int)($roleCounts[$key] ?? 0) ?></td>
+                <td><a href="?role=<?= e($key) ?>#username">Add</a></td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody>
+    </table>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php if ($editing): ?>
 <div class="card">
@@ -250,6 +320,17 @@ include __DIR__ . '/../includes/header.php';
 <?php endif; ?>
 
 <div class="card">
+    <form method="get" style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+        <label for="programme" style="margin:0;">Show</label>
+        <select id="programme" name="programme" style="width:auto;" onchange="this.form.submit()">
+            <option value="">All users</option>
+            <?php foreach (['Staff' => 'MEL staff', 'BDM' => 'BDM', 'Broadband' => 'Broadband'] as $v => $l): ?>
+                <option value="<?= $v ?>" <?= $programmeFilter === $v ? 'selected' : '' ?>><?= $l ?></option>
+            <?php endforeach; ?>
+        </select>
+        <noscript><button class="btn btn-secondary" type="submit">Filter</button></noscript>
+        <span class="hint"><?= count($users) ?> user<?= count($users) === 1 ? '' : 's' ?></span>
+    </form>
     <div class="table-wrap">
     <table>
         <thead><tr><th>Username</th><th>Full name</th><th>Role</th><th>Sign-in</th><th>Active</th><th>Password</th><th>Login</th><th>Created</th><th></th></tr></thead>

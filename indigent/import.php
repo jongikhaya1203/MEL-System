@@ -37,6 +37,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $created = 0; $updated = 0; $duplicates = 0; $invalid = 0;
+    $createdIds = []; // tagged with this run's import_log id, so the import can be deleted later
     $rowDetails = [];
     $userId = current_user()['id'];
 
@@ -151,6 +152,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $userId,
             ]);
             $created++;
+            $createdIds[] = (int)$pdo->lastInsertId();
             $rowDetails[] = ['row' => $lineLabel, 'outcome' => 'created', 'reason' => "new record, reference $refCode."];
         } catch (PDOException $e) {
             $invalid++;
@@ -161,10 +163,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $totalProcessed = $created + $updated + $duplicates + $invalid;
-    log_import_run(
+    $logId = log_import_run(
         $pdo, 'indigent_applications', $mode, $file['name'], $periodStart, $periodEnd,
         $totalProcessed, $created, $updated, $duplicates, $invalid, $rowDetails, $userId
     );
+    foreach (array_chunk($createdIds, 1000) as $ids) {
+        $pdo->prepare('UPDATE indigent_applications SET import_log_id = ? WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')')
+            ->execute([$logId, ...$ids]);
+    }
 
     $results = ['created' => $created, 'updated' => $updated, 'duplicates' => $duplicates, 'invalid' => $invalid, 'rowDetails' => $rowDetails, 'mode' => $mode];
 }
@@ -175,7 +181,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1>Import applications</h1>
-        <p class="subtitle">Bulk-load indigent applications from a CSV or Excel (.xlsx) file</p>
+        <p class="subtitle">Bulk-load beneficiary applications from a CSV or Excel (.xlsx) file</p>
     </div>
 </div>
 

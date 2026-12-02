@@ -78,8 +78,17 @@ if ($action === 'start') {
     }
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     $checked = array_values(array_intersect(array_keys($fields), (array)($_POST['checked'] ?? [])));
-    $pdo->prepare("INSERT INTO indigent_import_batches (file_name, mode, status, checked_fields, file_size, imported_by) VALUES (?, ?, 'uploading', ?, ?, ?)")
-        ->execute([mb_substr($name, 0, 255), $mode, json_encode($checked), $size, $userId]);
+    // Identification: the province / district / municipality the file covers, and its phase.
+    $area = indigent_import_area(trim((string)($_POST['province'] ?? '')), trim((string)($_POST['district_municipality'] ?? '')),
+        trim((string)($_POST['local_municipality'] ?? '')));
+    if ($area === null) {
+        api_out(['error' => 'The import area is not valid — choose a province, then (optionally) a district in it and a municipality in that district.'], 422);
+    }
+    $phase = (int)($_POST['phase'] ?? 0);
+    $phase = isset(indigent_import_phases()[$phase]) ? $phase : null;
+    $pdo->prepare("INSERT INTO indigent_import_batches (file_name, mode, status, checked_fields, file_size, imported_by, area_province, area_district, area_local, phase)
+                   VALUES (?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?)")
+        ->execute([mb_substr($name, 0, 255), $mode, json_encode($checked), $size, $userId, $area['province'], $area['district'], $area['local'], $phase]);
     $id = (int)$pdo->lastInsertId();
     $pdo->prepare('INSERT INTO indigent_import_count_state (batch_id, built, scan_id) VALUES (?, 1, 0)')->execute([$id]);
     $stored = 'batch' . $id . '_' . bin2hex(random_bytes(8)) . '.' . $ext;

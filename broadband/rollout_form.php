@@ -44,8 +44,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($data['site_name'] === null) {
         $errors[] = 'Site name is required.';
     }
-    $projOk = $pdo->prepare('SELECT 1 FROM projects WHERE id = ?');
-    $projOk->execute([$data['project_id']]);
+    // Broadband projects only (a site already filed under another project may keep it).
+    $projOk = $pdo->prepare("SELECT 1 FROM projects WHERE id = ? AND (programme = 'Broadband Connectivity' OR id = ?)");
+    $projOk->execute([$data['project_id'], (int)($editing['project_id'] ?? 0)]);
     if (!$projOk->fetchColumn()) {
         $errors[] = 'Please choose a project.';
     }
@@ -83,7 +84,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $form = $_SESSION['rollout_form_old'] ?? $editing ?? ['status' => 'Awaiting Pre-assessment'];
 unset($_SESSION['rollout_form_old']);
 $v = fn(string $k) => e(isset($form[$k]) ? (string)$form[$k] : '');
-$projects = $pdo->query('SELECT id, project_name FROM projects ORDER BY project_name')->fetchAll();
+// Only Broadband projects are offered (Broadcasting Digital Migration projects belong to BDM).
+$projStmt = $pdo->prepare("SELECT id, project_name FROM projects WHERE programme = 'Broadband Connectivity' OR id = ? ORDER BY project_name");
+$projStmt->execute([(int)($editing['project_id'] ?? 0)]);
+$projects = $projStmt->fetchAll();
 
 $pageTitle = $editing ? 'Edit rollout site' : 'Register new broadband site';
 include __DIR__ . '/../includes/header.php';

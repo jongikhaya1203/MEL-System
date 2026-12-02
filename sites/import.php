@@ -78,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $installerId = $userId;
         if ($installerUsername !== '') {
-            $instStmt = $pdo->prepare("SELECT id FROM users WHERE username = ? AND role = 'field_worker'");
+            $instStmt = $pdo->prepare("SELECT id FROM users WHERE username = ? AND role IN ('field_worker', 'broadband_installer')");
             $instStmt->execute([$installerUsername]);
             $foundInstaller = $instStmt->fetchColumn();
             if (!$foundInstaller) {

@@ -95,6 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $statusMap = ['instock' => 'in_stock', 'stock' => 'in_stock', '' => 'in_stock', 'issued' => 'issued', 'installed' => 'issued', 'issuedinstalled' => 'issued', 'writtenoff' => 'written_off', 'writeoff' => 'written_off'];
 
     $created = 0; $updated = 0; $dupes = 0; $invalid = 0; $details = [];
+    $createdIds = []; // tagged with this run's import_log id, so the import can be deleted later
     $pdo->beginTransaction();
     foreach ($rows as $i => $r) {
         $rowNo = $i + 2;
@@ -159,13 +160,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $updated++;
             $details[] = ['row' => "Row $rowNo", 'outcome' => 'updated', 'reason' => "updated {$existing['asset_tag']}."];
         } else {
-            asset_insert($pdo, $clean, (int)$user['id']);
+            $createdIds[] = asset_insert($pdo, $clean, (int)$user['id']);
             $created++;
         }
     }
     $pdo->commit();
-    log_import_run($pdo, 'bdm_assets', $mode, (string)($file['name'] ?? ''), null, null, $created + $updated + $dupes + $invalid,
+    $logId = log_import_run($pdo, 'bdm_assets', $mode, (string)($file['name'] ?? ''), null, null, $created + $updated + $dupes + $invalid,
         $created, $updated, $dupes, $invalid, array_slice($details, 0, 2000), (int)$user['id']);
+    foreach (array_chunk($createdIds, 1000) as $ids) {
+        $pdo->prepare('UPDATE assets SET import_log_id = ? WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')')
+            ->execute([$logId, ...$ids]);
+    }
     $results = compact('created', 'updated', 'dupes', 'invalid', 'details', 'mode');
 }
 

@@ -83,9 +83,12 @@ function indigent_registry_fields(): array
 function indigent_registry_default_checked(): array
 {
     return [
-        'SACitizen', 'IDNumber', 'FirstName', 'LastName', 'CellPhoneNumber', 'ApplicantIncome',
-        'ReferenceNumber', 'DateSubmitted', 'Declaration',
-        'District_Municipality', 'Local_Municipality', 'Province2', 'Area',
+        'SACitizen', 'IDNumber', 'LastName', 'Initials', 'Title', 'Race', 'Disability',
+        'PostalCode', 'FlatOrBldOrFarmnumber', 'FlatOrBldOrFarmName', 'StreetnumberOrWardnumber',
+        'StreetnameOrLocalmunicipality', 'SuburbOrDistrictmunicipality', 'TownOrCity', 'Province', 'PostalCode2',
+        'ReferenceNumber', 'DateSubmitted', 'Declaration', 'CapturedBy',
+        'serial_number', 'antenna_dish_serial', 'installer_name', 'box_type', 'installationTaskID', 'Id',
+        'District_Municipality', 'Local_Municipality', 'Town', 'Province2', 'Area',
     ];
 }
 
@@ -286,6 +289,108 @@ function indigent_registry_issues(array $data, array $checked): array
     return $issues;
 }
 
+/** Registry import phases a batch can be tagged with. */
+function indigent_import_phases(): array
+{
+    return [1 => 'Phase 1', 2 => 'Phase 2', 3 => 'Phase 3', 4 => 'Phase 4'];
+}
+
+/**
+ * Validates an import area chosen on the import page. Each level is optional, but a district must sit
+ * in the province and a municipality in the district. Returns ['province','district','local'] or null.
+ */
+function indigent_import_area(string $province, string $district, string $local): ?array
+{
+    $area = ['province' => null, 'district' => null, 'local' => null];
+    if ($province === '') {
+        return ($district === '' && $local === '') ? $area : null;
+    }
+    if (!in_array($province, sa_provinces(), true)) {
+        return null;
+    }
+    $area['province'] = $province;
+    if ($district === '') {
+        return $local === '' ? $area : null;
+    }
+    foreach (sa_municipal_structure()[$province] ?? [] as $row) {
+        if ($row['district'] === $district) {
+            $area['district'] = $district;
+            if ($local === '') {
+                return $area;
+            }
+            if (in_array($local, $row['locals'], true)) {
+                $area['local'] = $local;
+                return $area;
+            }
+        }
+    }
+    return null;
+}
+
+/** A batch's import area and phase (cached per request): ['province','district','local','phase']. */
+function indigent_registry_batch_meta(PDO $pdo, int $batchId): array
+{
+    static $cache = [];
+    if (!isset($cache[$batchId])) {
+        $s = $pdo->prepare('SELECT area_province AS province, area_district AS district, area_local AS local, phase FROM indigent_import_batches WHERE id = ?');
+        $s->execute([$batchId]);
+        $cache[$batchId] = $s->fetch(PDO::FETCH_ASSOC) ?: ['province' => null, 'district' => null, 'local' => null, 'phase' => null];
+    }
+    return $cache[$batchId];
+}
+
+/** Fills a row's blank location (Province2 / District_Municipality / Local_Municipality) from the batch's import area. */
+function indigent_registry_apply_area(array $data, array $area): array
+{
+    if (!$area['province']) {
+        return $data;
+    }
+    $rowProv = ($data['Province2'] ?? '') !== '' ? (indigent_province_canonical($data['Province2']) ?? $data['Province2']) : '';
+    if ($rowProv === '') {
+        $data['Province2'] = $area['province'];
+        $rowProv = $area['province'];
+    }
+    if ($rowProv !== $area['province']) {
+        return $data; // outside the area: reported as an issue, not overwritten
+    }
+    if ($area['district'] && ($data['District_Municipality'] ?? '') === '') {
+        $data['District_Municipality'] = $area['district'];
+    }
+    if ($area['local'] && ($data['Local_Municipality'] ?? '') === ''
+        && sa_municipality_key((string)$data['District_Municipality']) === sa_municipality_key($area['district'])) {
+        $data['Local_Municipality'] = $area['local'];
+    }
+    return $data;
+}
+
+/** Issues for a row whose location lies outside the batch's import area. */
+function indigent_registry_area_issues(array $data, array $area): array
+{
+    if (!$area['province']) {
+        return [];
+    }
+    $label = implode(' › ', array_filter([$area['province'], $area['district'], $area['local']]));
+    $prov = ($data['Province2'] ?? '') !== '' ? (indigent_province_canonical($data['Province2']) ?? $data['Province2']) : '';
+    if ($prov !== '' && $prov !== $area['province']) {
+        return [['field' => 'Province2', 'problem' => 'invalid', 'detail' => "Province: \"$prov\" is outside the import area ($label)"]];
+    }
+    $dist = (string)($data['District_Municipality'] ?? '');
+    if ($area['district'] && $dist !== '' && sa_municipality_key($dist) !== sa_municipality_key($area['district'])) {
+        return [['field' => 'District_Municipality', 'problem' => 'invalid', 'detail' => "District municipality: \"$dist\" is outside the import area ($label)"]];
+    }
+    $loc = (string)($data['Local_Municipality'] ?? '');
+    if ($area['local'] && $loc !== '' && sa_municipality_key($loc) !== sa_municipality_key($area['local'])) {
+        return [['field' => 'Local_Municipality', 'problem' => 'invalid', 'detail' => "Local municipality: \"$loc\" is outside the import area ($label)"]];
+    }
+    return [];
+}
+
+/** All issues for a staged row of a batch: missing / invalid values plus "outside the import area". */
+function indigent_registry_row_issues(PDO $pdo, int $batchId, array $data, array $checked): array
+{
+    return array_merge(indigent_registry_issues($data, $checked), indigent_registry_area_issues($data, indigent_registry_batch_meta($pdo, $batchId)));
+}
+
 /** One-line human summary of issues, e.g. "Missing: Cell phone, Area; Invalid: ID number: ID checksum fails". */
 function indigent_registry_issue_summary(array $issues): string
 {
@@ -371,16 +476,26 @@ function indigent_registry_import_row(PDO $pdo, array $data, array $issues, stri
     $cols = indigent_registry_columns($data);
     $cols['data_issues'] = $issues ? mb_substr(indigent_registry_issue_summary($issues), 0, 65000) : null;
     $cols['import_batch_id'] = $batchId;
+    $phase = indigent_registry_batch_meta($pdo, $batchId)['phase'];
+    if ($phase !== null) {
+        $cols['import_phase'] = (int)$phase;
+    }
 
     $ref = mb_substr(trim((string)($data['ReferenceNumber'] ?? '')), 0, 50);
     if ($ref !== '') {
-        $dupStmt = $pdo->prepare('SELECT id FROM indigent_applications WHERE reference_code = ? OR (id_number IS NOT NULL AND id_number = ?) LIMIT 1');
+        $dupStmt = $pdo->prepare('SELECT id, import_batch_id, import_log_id FROM indigent_applications WHERE reference_code = ? OR (id_number IS NOT NULL AND id_number = ?) LIMIT 1');
         $dupStmt->execute([$ref, $cols['id_number'] ?? '']);
     } else {
-        $dupStmt = $pdo->prepare('SELECT id FROM indigent_applications WHERE id_number IS NOT NULL AND id_number = ? LIMIT 1');
+        $dupStmt = $pdo->prepare('SELECT id, import_batch_id, import_log_id FROM indigent_applications WHERE id_number IS NOT NULL AND id_number = ? LIMIT 1');
         $dupStmt->execute([$cols['id_number'] ?? '']);
     }
-    $existingId = $dupStmt->fetchColumn();
+    $existing = $dupStmt->fetch() ?: null;
+    $existingId = $existing['id'] ?? false;
+    // Updating a record this import didn't create (hand-captured, or from the older
+    // import) keeps its own origin, so deleting this batch later never removes it.
+    if ($existing && ($existing['import_batch_id'] === null || $existing['import_log_id'] !== null)) {
+        unset($cols['import_batch_id'], $cols['import_phase']);
+    }
     $who = $ref !== '' ? "reference \"$ref\"" : 'this row';
     if ($cols['id_number']) {
         $who .= " / ID {$cols['id_number']}";
@@ -418,7 +533,7 @@ function indigent_registry_resolve_row(PDO $pdo, array $stagedRow, string $resol
     $b = $batch->fetch();
     $data = json_decode($stagedRow['data'], true) ?: [];
     $checked = json_decode($b['checked_fields'] ?? '[]', true) ?: [];
-    $issues = indigent_registry_issues($data, $checked);
+    $issues = indigent_registry_row_issues($pdo, (int)$stagedRow['batch_id'], $data, $checked);
     $result = indigent_registry_import_row($pdo, $data, $issues, $b['mode'] ?? 'reject_duplicates', $userId, (int)$stagedRow['batch_id']);
     $pdo->prepare(
         'UPDATE indigent_import_rows SET status = ?, resolution = ?, outcome_note = ?, application_id = ?, issues = ?, resolved_by = ?, resolved_at = NOW() WHERE id = ?'
@@ -647,6 +762,7 @@ function indigent_registry_process_step(PDO $pdo, int $batchId, int $userId, flo
         // Step C: rows.
         $colMap = array_map('strval', json_decode($b['col_map'], true));
         $checked = json_decode($b['checked_fields'] ?? '[]', true) ?: [];
+        $area = indigent_registry_batch_meta($pdo, $batchId);
         fseek($fh, (int)$b['csv_offset']);
         $stage = $pdo->prepare(
             'INSERT INTO indigent_import_rows (batch_id, source_row_no, data, issues, status, resolution, outcome_note, application_id, resolved_by, resolved_at)
@@ -672,7 +788,8 @@ function indigent_registry_process_step(PDO $pdo, int $batchId, int $userId, flo
             if ($data === null) {
                 continue;
             }
-            $issues = indigent_registry_issues($data, $checked);
+            $data = indigent_registry_apply_area($data, $area);
+            $issues = array_merge(indigent_registry_issues($data, $checked), indigent_registry_area_issues($data, $area));
             $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             if ($issues) {
                 $exceptions++;
@@ -706,7 +823,7 @@ function indigent_registry_process_step(PDO $pdo, int $batchId, int $userId, flo
             $s = indigent_registry_batch_state($pdo, $batchId);
             log_import_run($pdo, 'indigent_registry', $b['mode'], $b['file_name'], null, null, (int)$s['total_rows'],
                 (int)$s['created_count'], (int)$s['updated_count'], (int)$s['rejected_count'], (int)$s['exception_rows'],
-                [['row' => 'all', 'outcome' => 'summary', 'reason' => 'See Indigent Applications > Exception report, batch #' . $batchId]], $userId);
+                [['row' => 'all', 'outcome' => 'summary', 'reason' => 'See Beneficiary Applications > Exception report, batch #' . $batchId]], $userId);
             @unlink($dir . $b['csv_file']);
         }
         return indigent_registry_batch_state($pdo, $batchId);
@@ -897,7 +1014,7 @@ function indigent_registry_bulk_step(PDO $pdo, string $op, int $batchId, string 
                 continue;
             }
             if ($op === 'recheck') {
-                $new = indigent_registry_issues(json_decode($row['data'], true) ?: [], $newChecked);
+                $new = indigent_registry_row_issues($pdo, (int)$row['batch_id'], json_decode($row['data'], true) ?: [], $newChecked);
                 if ($new) {
                     if ($new !== $old) {
                         $setIssues->execute([json_encode($new), $row['id']]);

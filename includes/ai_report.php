@@ -308,7 +308,7 @@ function ai_narrate_sites(array $d): string
 function ai_narrate_indigent(array $d): string
 {
     $topProvince = $d['by_province'][0]['province'] ?? null;
-    $s = "{$d['count']} indigent application(s) were captured this period";
+    $s = "{$d['count']} beneficiary application(s) were captured this period";
     $s .= $topProvince ? ", most from $topProvince ({$d['by_province'][0]['c']})." : '.';
     $s .= $d['count'] > 0 ? ' ' . ai_pct_text(ai_pct($d['tv_count'], $d['count'])) . ' of applicants already have a functional television.' : '';
     return $s;
@@ -337,7 +337,7 @@ function ai_narrate_executive_summary(array $sections): string
         $highlights[] = "{$sections['planning']['completed_count']} installer allocation(s) reached their target";
     }
     if ($sections['indigent']['count'] > 0) {
-        $highlights[] = "{$sections['indigent']['count']} new indigent application(s) captured";
+        $highlights[] = "{$sections['indigent']['count']} new beneficiary application(s) captured";
     }
 
     if ($sections['risks']['critical_open_count'] > 0) {

@@ -35,14 +35,18 @@ $ynFields = [
     'adapter_mounted'         => 'Adapter Mounted',
     'mounted'                 => 'Mounted',
 ];
+// Infrastructure Type (columns keep their original wifi_* names).
 $wifiFields = [
     'wifi_vsat'        => 'VSAT',
     'wifi_terrestrial' => 'Terrestrial',
+    'wifi_fibre'       => 'Fibre',
 ];
+// Predefined installing companies (Broadband > Setup > Installation Companies).
+$companies = $pdo->query('SELECT name FROM broadband_installation_companies WHERE is_active = 1 ORDER BY name')->fetchAll(PDO::FETCH_COLUMN);
 $textFields = [
     'project_name', 'site_name', 'site_type_other', 'official_site_id', 'province',
     'district_municipality', 'local_municipality', 'town_village', 'latitude', 'longitude',
-    'service_provider', 'installing_company',
+    'service_provider',
     'backup_power_type',
     'site_rep_name', 'site_rep_designation', 'site_rep_contact',
     'usaasa_rep_name', 'usaasa_rep_designation', 'usaasa_rep_contact',
@@ -74,7 +78,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($data['site_type'] !== 'Other') {
         $data['site_type_other'] = null;
     }
-    foreach (array_merge(array_keys($ynFields), array_keys($wifiFields), ['backup_power']) as $f) {
+    foreach (array_merge(array_keys($ynFields), array_keys($wifiFields), ['backup_power', 'gateway_router_installed']) as $f) {
         $v = $_POST[$f] ?? '';
         $data[$f] = in_array($v, ['Y', 'N'], true) ? $v : null;
     }
@@ -83,6 +87,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $errors = [];
+    // Installing company: one of the predefined companies (a name saved before the list existed is kept).
+    $company = trim((string)($_POST['installing_company'] ?? ''));
+    $savedCompany = $pdo->prepare('SELECT installing_company FROM site_acceptance_forms WHERE site_id = ?');
+    $savedCompany->execute([$siteId]);
+    $savedCompany = (string)$savedCompany->fetchColumn();
+    if ($company === '' || in_array($company, $companies, true) || $company === $savedCompany) {
+        $data['installing_company'] = $company === '' ? null : $company;
+    } else {
+        $errors[] = 'Choose the installing company from the list (an admin or manager can add companies under Broadband > Setup).';
+        $data['installing_company'] = null;
+    }
+    // Number of access points installed.
+    $ap = trim((string)($_POST['access_points'] ?? ''));
+    if ($ap === '') {
+        $data['access_points'] = null;
+    } elseif (!ctype_digit($ap) || (int)$ap > 9999) {
+        $errors[] = 'Number of access points must be a whole number (0 or more).';
+        $data['access_points'] = $ap;
+    } else {
+        $data['access_points'] = (int)$ap;
+    }
+    // Gateway router serial applies only when the router is confirmed installed.
+    $serial = mb_substr(trim((string)($_POST['router_serial'] ?? '')), 0, 150);
+    if ($data['gateway_router_installed'] === 'Y' && $serial !== '') {
+        $data['router_serial'] = $serial;
+        $data['router_serial_method'] = ($_POST['router_serial_method'] ?? '') === 'scanned' ? 'scanned' : 'typed';
+    } else {
+        $data['router_serial'] = null;
+        $data['router_serial_method'] = null;
+    }
     foreach (['latitude' => [-90, 90], 'longitude' => [-180, 180]] as $f => [$min, $max]) {
         if ($data[$f] !== null && (!is_numeric($data[$f]) || (float)$data[$f] < $min || (float)$data[$f] > $max)) {
             $errors[] = ucfirst($f) . " must be a decimal number between $min and $max.";
@@ -197,11 +231,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    flash('success', 'Acceptance form saved.');
     // Non-blocking reminders so a partly completed form can still be saved.
-    $after = $pdo->prepare('SELECT backup_power, backup_power_proof, download_speed_mbps, upload_speed_mbps, speed_proof FROM site_acceptance_forms WHERE site_id = ?');
+    $after = $pdo->prepare('SELECT backup_power, backup_power_proof, download_speed_mbps, upload_speed_mbps, speed_proof, site_rep_signature, usaasa_rep_signature FROM site_acceptance_forms WHERE site_id = ?');
     $after->execute([$siteId]);
     $now = $after->fetch();
+    flash('success', $now['site_rep_signature'] && $now['usaasa_rep_signature']
+        ? 'Acceptance form saved and concluded — it is now on the list of concluded acceptances below.'
+        : 'Acceptance form saved.');
     if ($now['backup_power'] === 'Y' && !$now['backup_power_proof']) {
         flash('warning', 'Backup power is marked "Yes" but no proof image is attached yet.');
     }
@@ -218,6 +254,43 @@ $formStmt = $pdo->prepare(
 );
 $formStmt->execute([$siteId]);
 $saved = $formStmt->fetch() ?: null;
+
+// Concluded acceptances: forms signed by both the site and the USAASA representative.
+$concludedSql = 'FROM site_acceptance_forms f JOIN sites s ON s.id = f.site_id
+                 WHERE f.site_rep_signature IS NOT NULL AND f.usaasa_rep_signature IS NOT NULL';
+$concludedTotal = (int)$pdo->query("SELECT COUNT(*) $concludedSql")->fetchColumn();
+$concluded = $pdo->query(
+    "SELECT f.site_id, s.site_code, COALESCE(f.site_name, s.site_name) AS site_name, f.official_site_id, f.province,
+            f.local_municipality, f.installing_company, f.access_points, f.gateway_router_installed, f.router_serial,
+            f.wifi_vsat, f.wifi_terrestrial, f.wifi_fibre, f.site_rep_name, f.usaasa_rep_name,
+            GREATEST(f.site_rep_signed_at, f.usaasa_rep_signed_at) AS concluded_at
+     $concludedSql ORDER BY concluded_at DESC LIMIT 100"
+)->fetchAll();
+
+// Fields still blank on this site's saved form (shown so a form can be completed before it is concluded).
+$requiredLabels = [
+    'site_name' => 'Site Name', 'site_type' => 'Site Type', 'official_site_id' => 'Official Site ID', 'province' => 'Province',
+    'district_municipality' => 'District Mun', 'local_municipality' => 'Local Mun', 'town_village' => 'Town & Village',
+    'latitude' => 'Latitude', 'longitude' => 'Longitude', 'service_provider' => 'Service Provider',
+    'installing_company' => 'Installing Company', 'access_points' => 'Number of Access Points',
+    'gateway_router_installed' => 'Gateway Router installed', 'backup_power' => 'Backup Power',
+    'site_rep_name' => 'Site Representative name', 'usaasa_rep_name' => 'USAASA Representative name',
+];
+$missing = [];
+if ($saved) {
+    foreach ($requiredLabels as $col => $label) {
+        if ($saved[$col] === null || $saved[$col] === '') {
+            $missing[] = $label;
+        }
+    }
+    if ($saved['gateway_router_installed'] === 'Y' && !$saved['router_serial']) {
+        $missing[] = 'Router serial number';
+    }
+    if ($saved['wifi_vsat'] !== 'Y' && $saved['wifi_terrestrial'] !== 'Y' && $saved['wifi_fibre'] !== 'Y') {
+        $missing[] = 'Infrastructure Type';
+    }
+}
+$isConcluded = $saved && $saved['site_rep_signature'] && $saved['usaasa_rep_signature'];
 
 // Values to show: re-posted data after a validation error > saved form > defaults from the site record.
 $form = $_SESSION['acceptance_form_old'] ?? $saved ?? [
@@ -291,6 +364,17 @@ include __DIR__ . '/../includes/header.php';
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/sites/list.php">Back to sites</a>
     </div>
 </div>
+
+<?php if ($isConcluded): ?>
+    <div class="alert alert-success no-print">
+        <strong>Acceptance concluded</strong> &mdash; signed by both the site and USAASA representatives.
+        <?php if ($missing): ?><br>Still blank on the form: <?= e(implode(', ', $missing)) ?>.<?php endif; ?>
+    </div>
+<?php elseif ($saved && $missing): ?>
+    <div class="alert alert-warning no-print">
+        To conclude this acceptance, complete: <?= e(implode(', ', $missing)) ?>, and have both representatives sign.
+    </div>
+<?php endif; ?>
 
 <div class="card af-sheet">
 <form method="post" action="<?= APP_BASE_URL ?>/sites/acceptance_form.php" enctype="multipart/form-data" id="acceptanceForm">
@@ -377,7 +461,56 @@ include __DIR__ . '/../includes/header.php';
         </tr>
         <tr>
             <th>Installing Company</th>
-            <td><input type="text" name="installing_company" value="<?= $v('installing_company') ?>" <?= $ro ?>></td>
+            <td>
+                <?php $curCompany = (string)($form['installing_company'] ?? ''); ?>
+                <select name="installing_company" <?= $ro ?>>
+                    <option value=""><?= $companies ? 'Select installing company…' : 'No companies set up yet' ?></option>
+                    <?php foreach ($companies as $c): ?>
+                        <option value="<?= e($c) ?>" <?= $curCompany === $c ? 'selected' : '' ?>><?= e($c) ?></option>
+                    <?php endforeach; ?>
+                    <?php if ($curCompany !== '' && !in_array($curCompany, $companies, true)): ?>
+                        <option value="<?= e($curCompany) ?>" selected><?= e($curCompany) ?> (not on the list)</option>
+                    <?php endif; ?>
+                </select>
+                <?php if (in_array(current_user()['role'], ['admin', 'manager'], true)): ?>
+                    <a class="hint no-print" href="<?= APP_BASE_URL ?>/broadband/installation_companies.php" target="_blank" rel="noopener">Manage installation companies</a>
+                <?php endif; ?>
+            </td>
+        </tr>
+        <tr>
+            <th>Number of Access Points</th>
+            <td><input type="text" inputmode="numeric" name="access_points" value="<?= $v('access_points') ?>" placeholder="e.g. 4" style="max-width:120px;" <?= $ro ?>></td>
+        </tr>
+        <tr>
+            <th>Gateway Router</th>
+            <td>
+                <div class="af-choices">
+                    <span>Gateway router installed?</span>
+                    <span class="af-yn">
+                        <label><input type="radio" name="gateway_router_installed" value="Y" <?= ($form['gateway_router_installed'] ?? '') === 'Y' ? 'checked' : '' ?> <?= $ro ?>> Y</label>
+                        <label><input type="radio" name="gateway_router_installed" value="N" <?= ($form['gateway_router_installed'] ?? '') === 'N' ? 'checked' : '' ?> <?= $ro ?>> N</label>
+                    </span>
+                </div>
+                <div id="routerSerialBox" style="margin-top:8px;">
+                    <label class="af-proof-label" for="router_serial"><strong>Router serial number</strong></label>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <input type="text" id="router_serial" name="router_serial" value="<?= $v('router_serial') ?>" maxlength="150"
+                               placeholder="Type it, or scan the barcode / QR code" style="flex:1; min-width:180px; font-family:Consolas,monospace;" <?= $ro ?>>
+                        <input type="hidden" id="router_serial_method" name="router_serial_method" value="<?= $v('router_serial_method') ?: 'typed' ?>">
+                        <?php if ($canEdit): ?>
+                            <button type="button" class="btn btn-secondary btn-sm no-print" id="scanRouterBtn">Scan with camera</button>
+                        <?php endif; ?>
+                    </div>
+                    <?php if ($canEdit): ?>
+                        <p class="hint no-print" id="scanRouterHint" style="margin:4px 0 0;">On a phone, <strong>Scan with camera</strong> reads the barcode or QR code on the router label (the page must be opened over HTTPS).</p>
+                        <video id="scanRouterVideo" class="no-print" style="display:none; width:100%; max-width:420px; margin-top:8px; border-radius:6px; background:#000;" playsinline muted></video>
+                        <button type="button" class="btn btn-secondary btn-sm no-print" id="cancelRouterScanBtn" style="display:none; margin-top:8px;">Cancel scan</button>
+                    <?php endif; ?>
+                    <?php if (!empty($saved['router_serial']) && ($saved['router_serial_method'] ?? '') === 'scanned'): ?>
+                        <p class="af-meta" style="margin:4px 0 0;">Serial was scanned from the label.</p>
+                    <?php endif; ?>
+                </div>
+            </td>
         </tr>
         <tr>
             <th>Installation Assessment</th>
@@ -398,7 +531,7 @@ include __DIR__ . '/../includes/header.php';
     </table>
 
     <table class="af-table">
-        <tr><th colspan="<?= count($wifiFields) * 2 ?>" class="sec"><span class="num">3</span> Wi-Fi Installation</th></tr>
+        <tr><th colspan="<?= count($wifiFields) * 2 ?>" class="sec"><span class="num">3</span> Infrastructure Type</th></tr>
         <tr>
             <?php foreach ($wifiFields as $f => $label): ?>
                 <th><?= e($label) ?></th>
@@ -562,6 +695,79 @@ include __DIR__ . '/../includes/header.php';
 </form>
 </div>
 
+<div class="card no-print" id="concluded">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px;">
+        <h2 style="margin:0;">Concluded acceptances (<?= $concludedTotal ?>)</h2>
+        <a class="btn btn-secondary btn-sm" href="<?= APP_BASE_URL ?>/sites/acceptance_list.php?form_status=Signed">All signed forms</a>
+    </div>
+    <p class="hint">Acceptance forms signed by both the site representative and the USAASA representative, most recent first<?= $concludedTotal > 100 ? ' (latest 100 shown)' : '' ?>.</p>
+    <div class="table-wrap">
+    <table>
+        <thead>
+        <tr>
+            <th>Site</th><th>Official ID</th><th>Province</th><th>Local Mun</th><th>Installing company</th>
+            <th>Infrastructure</th><th>APs</th><th>Gateway router</th><th>Signed by</th><th>Concluded</th><th></th>
+        </tr>
+        </thead>
+        <tbody>
+        <?php foreach ($concluded as $c):
+            $infra = array_keys(array_filter(['VSAT' => $c['wifi_vsat'], 'Terrestrial' => $c['wifi_terrestrial'], 'Fibre' => $c['wifi_fibre']], fn($x) => $x === 'Y')); ?>
+            <tr<?= (int)$c['site_id'] === (int)$site['id'] ? ' style="background:#fff7e6;"' : '' ?>>
+                <td><?= e($c['site_name']) ?><br><span class="hint"><?= e($c['site_code']) ?></span></td>
+                <td><?= e($c['official_site_id'] ?? '—') ?></td>
+                <td><?= e($c['province'] ?? '—') ?></td>
+                <td><?= e($c['local_municipality'] ?? '—') ?></td>
+                <td><?= e($c['installing_company'] ?? '—') ?></td>
+                <td><?= $infra ? e(implode(', ', $infra)) : '—' ?></td>
+                <td><?= $c['access_points'] !== null ? (int)$c['access_points'] : '—' ?></td>
+                <td>
+                    <?php if ($c['gateway_router_installed'] === 'Y'): ?>Yes<?= $c['router_serial'] ? '<br><span class="hint" style="font-family:Consolas,monospace;">' . e($c['router_serial']) . '</span>' : '' ?>
+                    <?php elseif ($c['gateway_router_installed'] === 'N'): ?>No
+                    <?php else: ?>—<?php endif; ?>
+                </td>
+                <td><?= e($c['site_rep_name'] ?? '—') ?><br><span class="hint"><?= e($c['usaasa_rep_name'] ?? '—') ?> (USAASA)</span></td>
+                <td style="white-space:nowrap;"><?= format_datetime($c['concluded_at']) ?></td>
+                <td><a class="btn btn-secondary btn-sm" href="<?= APP_BASE_URL ?>/sites/acceptance_form.php?id=<?= (int)$c['site_id'] ?>">Open</a></td>
+            </tr>
+        <?php endforeach; ?>
+        <?php if (!$concluded): ?>
+            <tr><td colspan="11">No acceptance has been concluded yet.</td></tr>
+        <?php endif; ?>
+        </tbody>
+    </table>
+    </div>
+</div>
+
+<script src="<?= APP_BASE_URL ?>/assets/vendor/zxing.min.js"></script>
+<script src="<?= APP_BASE_URL ?>/assets/js/serial_scan.js"></script>
+<script>
+(function () {
+    // Router serial: only relevant when the gateway router is confirmed installed; typed or scanned.
+    var box = document.getElementById('routerSerialBox');
+    function syncRouter() {
+        var c = document.querySelector('input[name="gateway_router_installed"]:checked');
+        box.style.display = c && c.value === 'Y' ? '' : 'none';
+    }
+    document.querySelectorAll('input[name="gateway_router_installed"]').forEach(function (r) { r.addEventListener('change', syncRouter); });
+    syncRouter();
+
+    var serial = document.getElementById('router_serial');
+    var method = document.getElementById('router_serial_method');
+    serial.addEventListener('input', function () { method.value = 'typed'; });
+    var btn = document.getElementById('scanRouterBtn');
+    if (btn && window.SerialScan) {
+        SerialScan.attach({
+            button: btn, cancel: document.getElementById('cancelRouterScanBtn'),
+            video: document.getElementById('scanRouterVideo'), hint: document.getElementById('scanRouterHint'),
+            onFound: function (text) {
+                serial.value = text;
+                method.value = 'scanned';
+                document.getElementById('scanRouterHint').textContent = 'Router serial scanned: ' + text + ' — check it matches the label.';
+            }
+        });
+    }
+})();
+</script>
 <script>
 var SA_MUNICIPAL_STRUCTURE = <?= json_encode(sa_municipal_structure(), JSON_UNESCAPED_UNICODE) ?>;
 (function () {

@@ -395,6 +395,18 @@ textarea { min-height: 80px; resize: vertical; }
 .login-wrap h1 { text-align: center; margin-bottom: 4px; color: var(--brand); }
 .login-wrap .subtitle { text-align: center; margin-bottom: 20px; }
 .login-wrap .card { border-top: 3px solid var(--orange); }
+/* Sign-in option picker shown before the credentials form. */
+.login-wrap.is-portals { max-width: 760px; margin-top: 50px; }
+.portal-group { margin-bottom: 18px; }
+.portal-group h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #6b7783; margin: 0 0 8px; }
+.portal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.portal-tile { display: block; background: #fff; border: 1px solid var(--border); border-left: 3px solid var(--orange);
+    border-radius: 8px; padding: 12px 14px; color: var(--text); text-decoration: none; transition: border-color .15s, box-shadow .15s; }
+.portal-tile:hover, .portal-tile:focus-visible { border-color: var(--orange); box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+.portal-tile strong { display: block; color: var(--brand); margin-bottom: 3px; }
+.portal-tile span { display: block; font-size: 12.5px; color: #6b7783; line-height: 1.4; }
+.portal-chosen { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--gray-bg);
+    border-radius: 6px; padding: 8px 10px; margin-bottom: 14px; font-size: 13.5px; }
 
 .sitefooter { color: #7a8894; font-size: 12px; padding: 20px 0; text-align: center; }
 

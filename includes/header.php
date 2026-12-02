@@ -113,11 +113,13 @@ $navItems = [
         ['label' => 'Pre-Assessment Forms', 'href' => '/broadband/pre_assessment_list.php', 'badge' => 'preassess_todo', 'badge_title' => 'sites still to be pre-assessed',
             'exact' => ['/broadband/pre_assessment_list.php', '/broadband/pre_assessment.php']],
         ['label' => 'AI Report', 'href' => '/broadband/ai_report.php', 'exact' => ['/broadband/ai_report.php'], 'roles' => ['admin', 'manager']],
+        ['label' => 'Setup', 'href' => '/broadband/installation_companies.php', 'exact' => ['/broadband/installation_companies.php'], 'roles' => ['admin', 'manager']],
+        ['label' => 'Installation Companies', 'nested' => true, 'href' => '/broadband/installation_companies.php', 'exact' => ['/broadband/installation_companies.php'], 'roles' => ['admin', 'manager']],
     ]],
     ['label' => 'BDM', 'sublabel' => 'Broadcasting Digital Migration', 'icon' => 'bdm', 'key' => 'bdm', 'children' => [
-        ['label' => 'Indigent Application Form', 'href' => '/indigent/form.php', 'exact' => ['/indigent/form.php'],
+        ['label' => 'Beneficiary Application Form', 'href' => '/indigent/form.php', 'exact' => ['/indigent/form.php'],
             'roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer']],
-        ['label' => 'Indigent Applications', 'href' => '/indigent/list.php', 'dir' => 'indigent',
+        ['label' => 'Beneficiary Applications', 'href' => '/indigent/list.php', 'dir' => 'indigent',
             'exclude' => ['/indigent/form.php']],
         ['label' => 'AI Reporting', 'href' => '/bdm/ai_reporting.php', 'exact' => ['/bdm/ai_reporting.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Asset Capture', 'href' => '/bdm/assets.php', 'exact' => ['/bdm/assets.php', '/bdm/asset_export.php']],
@@ -128,6 +130,7 @@ $navItems = [
         ['label' => 'Audit history', 'nested' => true, 'href' => '/bdm/asset_audits.php', 'exact' => ['/bdm/asset_audits.php']],
         ['label' => 'Import / export', 'nested' => true, 'href' => '/bdm/asset_import.php', 'exact' => ['/bdm/asset_import.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Asset setup', 'nested' => true, 'href' => '/bdm/asset_setup.php', 'exact' => ['/bdm/asset_setup.php'], 'super' => true],
+        ['label' => 'Delete imported data', 'href' => '/bdm/imported_data.php', 'exact' => ['/bdm/imported_data.php'], 'super' => true],
     ]],
     ['label' => 'Digital Transformation', 'icon' => 'digital', 'key' => 'digital', 'children' => [
         ['label' => 'Overview', 'href' => '/digital/index.php', 'exact' => ['/digital/index.php']],
@@ -189,7 +192,28 @@ $navBadges = $user ? nav_badge_counts($pdo) + nav_digital_badge($pdo, $user) : [
             <span><?= e($siteSettings['site_name']) ?></span>
         </a>
         <nav class="sidenav" aria-label="Main">
-            <?php foreach ($navItems as $item): ?>
+            <?php foreach ($navItems as $item):
+                // Programme portal accounts see only the links they can open (includes/portal_roles.php).
+                $portal = $user['portal_role'] ?? null;
+                if ($portal) {
+                    if (isset($item['section'])) continue;
+                    if (isset($item['children'])) {
+                        $kept = [];
+                        $parentKept = false;
+                        foreach ($item['children'] as $c) {
+                            $ok = portal_path_allowed($portal, $c['href']);
+                            if (empty($c['nested'])) {
+                                $parentKept = $ok;
+                            } elseif (!$parentKept) {
+                                unset($c['nested']); // its parent link is hidden, so don't indent it
+                            }
+                            if ($ok) $kept[] = $c;
+                        }
+                        $item['children'] = $kept;
+                    } elseif (!portal_path_allowed($portal, $item['href'])) {
+                        continue;
+                    }
+                } ?>
                 <?php if (isset($item['section'])): ?>
                     <div class="sidenav-divider<?= isset($item['class']) ? ' ' . e($item['class']) : '' ?>"><?= e($item['section']) ?></div>
                     <?php continue; ?>

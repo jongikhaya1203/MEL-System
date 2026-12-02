@@ -18,7 +18,8 @@ $defaults = indigent_registry_default_checked();
 $user = current_user();
 
 $openStmt = $pdo->prepare(
-    "SELECT id, file_name, status, file_size, bytes_received, csv_size, csv_offset, total_rows, imported_at, error
+    "SELECT id, file_name, status, file_size, bytes_received, csv_size, csv_offset, total_rows, imported_at, error,
+            area_province, area_district, area_local, phase
      FROM indigent_import_batches
      WHERE status IN ('uploading','processing','failed') AND (imported_by = ? OR ? = 'admin')
      ORDER BY id DESC LIMIT 10"
@@ -32,7 +33,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1>Import applications &mdash; registry format</h1>
-        <p class="subtitle">Bulk-load indigent applications from a CSV or Excel (.xlsx) file in the SACitizen &hellip; Area layout, with an exception report for missing data</p>
+        <p class="subtitle">Bulk-load beneficiary applications from a CSV or Excel (.xlsx) file in the SACitizen &hellip; Area layout, with an exception report for missing data</p>
     </div>
     <div class="actions-row" style="margin:0;">
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/exceptions.php">Exception report</a>
@@ -45,7 +46,7 @@ include __DIR__ . '/../includes/header.php';
     <h2>Unfinished imports</h2>
     <div class="table-wrap">
     <table>
-        <thead><tr><th>#</th><th>File</th><th>Started</th><th>Status</th><th>Progress</th><th></th></tr></thead>
+        <thead><tr><th>#</th><th>File</th><th>Area &amp; phase</th><th>Started</th><th>Status</th><th>Progress</th><th></th></tr></thead>
         <tbody>
         <?php foreach ($openBatches as $ob):
             $pct = $ob['status'] === 'uploading'
@@ -54,6 +55,8 @@ include __DIR__ . '/../includes/header.php';
             <tr>
                 <td><?= (int)$ob['id'] ?></td>
                 <td><?= e($ob['file_name']) ?> <span class="hint">(<?= number_format($ob['file_size'] / 1048576, 1) ?> MB)</span></td>
+                <td><?= e(implode(' › ', array_filter([$ob['area_province'], $ob['area_district'], $ob['area_local']])) ?: 'All areas') ?>
+                    <?= $ob['phase'] ? '<br><span class="badge badge-progress">Phase ' . (int)$ob['phase'] . '</span>' : '' ?></td>
                 <td><?= format_datetime($ob['imported_at']) ?></td>
                 <td><?= e(ucfirst($ob['status'])) ?><?= $ob['error'] ? '<br><span class="hint" style="color:#c5221f;">' . e($ob['error']) . '</span>' : '' ?></td>
                 <td><?= e($pct) ?></td>
@@ -108,7 +111,43 @@ include __DIR__ . '/../includes/header.php';
     </div>
 
     <div class="card">
-        <h2>2. Which fields must be filled in?</h2>
+        <h2>2. Identify the import &mdash; area and phase</h2>
+        <p class="hint" style="margin-top:0;">Say which province, district and municipality this file covers, and which phase it belongs to.
+            Rows with a blank province / district / municipality are filled in from the area chosen here; rows whose location lies
+            <strong>outside</strong> it go to the exception report (accept or cleanse them there). Leave the area blank to take each row's own location.
+            The phase is recorded on every application imported from this file, so the register, exports and exception report can be split by phase.</p>
+        <div class="form-grid">
+            <div class="field">
+                <label for="province">Province</label>
+                <select id="province" name="province">
+                    <option value="">All provinces (from each row)</option>
+                    <?php foreach (sa_provinces() as $p): ?>
+                        <option value="<?= e($p) ?>"><?= e($p) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="field">
+                <label for="district_municipality">District municipality</label>
+                <select id="district_municipality" name="district_municipality"></select>
+            </div>
+            <div class="field">
+                <label for="local_municipality">Local municipality</label>
+                <select id="local_municipality" name="local_municipality"></select>
+            </div>
+            <div class="field">
+                <label for="phase">Phase</label>
+                <select id="phase" name="phase">
+                    <option value="">Not assigned</option>
+                    <?php foreach (indigent_import_phases() as $n => $label): ?>
+                        <option value="<?= $n ?>"><?= e($label) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>3. Which fields must be filled in?</h2>
         <p class="hint" style="margin-top:0;">A row with a blank value in any ticked column goes to the <strong>exception report</strong> instead of being imported, where you decide to accept it as it is or move it for cleansing. Invalid values (ID checksum, unknown province, non-numeric income, unreadable dates, bad email) are always reported.</p>
         <div class="actions-row">
             <button type="button" class="btn btn-sm btn-secondary" data-check="defaults">Recommended</button>
@@ -133,9 +172,13 @@ include __DIR__ . '/../includes/header.php';
     .prog > div { height: 100%; width: 0; background: var(--orange, #f29900); transition: width .3s ease; }
     .prog-label { display: flex; justify-content: space-between; font-size: 13px; }
 </style>
+<script src="<?= APP_BASE_URL ?>/assets/js/broadband_forms.js"></script>
+<script>
+BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNESCAPED_UNICODE) ?>, {});
+</script>
 <script>
 (function () {
-    var API = '<?= APP_BASE_URL ?>/indigent/import_registry_api.php';
+    var API ='<?= APP_BASE_URL ?>/indigent/import_registry_api.php';
     var CSRF = <?= json_encode(csrf_token()) ?>;
     var BASE = '<?= APP_BASE_URL ?>';
     var OPEN = <?= json_encode(array_map(fn($b) => ['id' => (int)$b['id'], 'name' => $b['file_name'], 'size' => (int)$b['file_size'], 'received' => (int)$b['bytes_received'], 'status' => $b['status']], $openBatches)) ?>;

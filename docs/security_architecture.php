@@ -82,7 +82,7 @@ include __DIR__ . '/../includes/header.php';
     <h3>Export/import role split</h3>
     <p>Exporting exactly one record you can already view only needs a login; exporting more than one (a batch
     selection, or the whole filtered list) is treated as bulk PII export and is admin/manager only. This same rule
-    is applied identically across Findings, Risks, Indicators, Sites, and Indigent Applications.</p>
+    is applied identically across Findings, Risks, Indicators, Sites, and Beneficiary Applications.</p>
     <h3>Per-user module denial (Access Review)</h3>
     <p>The only per-user override in the system, on top of the role-based model above — not a replacement for it.
     A super admin (or an admin, for non-admin-tier accounts) can explicitly deny one profile access to one module
@@ -133,7 +133,7 @@ include __DIR__ . '/../includes/header.php';
         MIME type is never trusted, since it's attacker-controlled.</li>
         <li>A random filename is generated for storage (<code>bin2hex(random_bytes(16))</code>) &mdash; the
         original filename is kept only as display metadata, never used as a path.</li>
-        <li>POE and indigent uploads are stored <strong>outside any directly browsable path</strong>
+        <li>POE and beneficiary uploads are stored <strong>outside any directly browsable path</strong>
         (<code>storage/</code>, with a deny-all <code>.htaccess</code> in each subfolder) and served only through
         an authenticated download/view script that checks the requester is logged in first. The site logo is the
         one exception, stored as a public static file under <code>assets/branding/</code> &mdash; a logo isn't
@@ -187,7 +187,7 @@ include __DIR__ . '/../includes/header.php';
 
 <div class="doc-section" id="pii">
     <h2>9. PII &amp; data protection</h2>
-    <p>The most sensitive data in the system is in Indigent Applications: SA ID numbers, GPS coordinates,
+    <p>The most sensitive data in the system is in Beneficiary Applications: SA ID numbers, GPS coordinates,
     household photos, income, grant/TV-licence declarations, and a digital signature. These get the same
     file-storage lockdown as POE documents (section 5), and the export role split (section 2) means bulk export
     of this data is admin/manager only, while a capturer can only export the one record they themselves captured.

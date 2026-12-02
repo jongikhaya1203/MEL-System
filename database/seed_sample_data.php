@@ -716,7 +716,7 @@ function seed_get_or_create_indigent(PDO $pdo, array $d, int $capturedBy, array 
     $stmt = $pdo->prepare('SELECT id FROM indigent_applications WHERE id_number = ?');
     $stmt->execute([$d['id_number']]);
     if ($stmt->fetchColumn()) {
-        $log[] = "Indigent application for {$d['first_name']} {$d['surname']} already exists — skipped.";
+        $log[] = "Beneficiary application for {$d['first_name']} {$d['surname']} already exists — skipped.";
         return;
     }
     $signatureFilename = store_signature_data_url(seed_sample_signature(crc32($d['id_number'])));
@@ -739,7 +739,7 @@ function seed_get_or_create_indigent(PDO $pdo, array $d, int $capturedBy, array 
         $d['income'], $d['tv'] ? 1 : 0,
         $signatureFilename, $capturedBy,
     ]);
-    $log[] = "Created indigent application $ref ({$d['first_name']} {$d['surname']}, {$d['province']}).";
+    $log[] = "Created beneficiary application $ref ({$d['first_name']} {$d['surname']}, {$d['province']}).";
 }
 
 $sampleIndigent = [
@@ -976,7 +976,7 @@ include __DIR__ . '/../includes/header.php';
     <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/risks/list.php">View risks</a>
     <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indicators/framework.php">View results framework</a>
     <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/planning/dashboard.php">View planning &amp; dispatch</a>
-    <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/list.php">View indigent applications</a>
+    <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/indigent/list.php">View beneficiary applications</a>
     <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/users/list.php">View users</a>
 </p>
 

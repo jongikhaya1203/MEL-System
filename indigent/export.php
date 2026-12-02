@@ -48,6 +48,11 @@ if ($batchIds) {
         $where[] = 'a.province = ?';
         $params[] = $province;
     }
+    // Registry import phase (1-4).
+    if (in_array((int)($_GET['phase'] ?? 0), [1, 2, 3, 4], true)) {
+        $where[] = 'a.import_phase = ?';
+        $params[] = (int)$_GET['phase'];
+    }
     if ($search !== '') {
         $where[] = '(a.reference_code LIKE ? OR a.first_name LIKE ? OR a.surname LIKE ? OR a.id_number LIKE ? OR a.village_name LIKE ?)';
         $like = '%' . $search . '%';

@@ -19,12 +19,12 @@ if (isset($_GET['id'])) {
 $suggestedRef = $editing['reference_code'] ?? next_application_reference_code($pdo);
 $provinces = sa_provinces();
 
-$pageTitle = $editing ? 'Edit application' : 'Capture indigent application';
+$pageTitle = $editing ? 'Edit application' : 'Capture beneficiary application';
 include __DIR__ . '/../includes/header.php';
 ?>
 <div class="page-header">
     <div>
-        <h1><?= $editing ? 'Edit application' : 'Capture indigent application' ?></h1>
+        <h1><?= $editing ? 'Edit application' : 'Capture beneficiary application' ?></h1>
         <p class="subtitle">SABC TV licence concession / set-top-box subsidy — household data capture</p>
     </div>
 </div>

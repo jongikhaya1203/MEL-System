@@ -69,7 +69,7 @@ function module_access_definitions(): array
             'Register / edit new sites awaiting rollout' => ['roles' => ['admin', 'manager', 'planner']],
             'Complete / sign a site pre-assessment form' => ['roles' => ['admin', 'manager', 'planner', 'field_worker', 'back_office']],
         ]],
-        'Indigent Applications' => ['key' => 'indigent', 'href' => '/indigent/list.php', 'match' => ['dir' => 'indigent'], 'levels' => [
+        'Beneficiary Applications' => ['key' => 'indigent', 'href' => '/indigent/list.php', 'match' => ['dir' => 'indigent'], 'levels' => [
             'View' => ['roles' => ['all']],
             'Capture / edit' => ['roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer']],
             'Bulk import' => ['roles' => ['admin', 'manager']],
@@ -93,8 +93,14 @@ function module_access_definitions(): array
         'BDM AI Reporting (beneficiaries, exceptions, demographics)' => ['key' => 'bdm_ai_reporting', 'href' => '/bdm/ai_reporting.php', 'match' => ['exact' => ['/bdm/ai_reporting.php']], 'levels' => [
             'View dashboard / export exception, cleansing and demographics data' => ['roles' => ['admin', 'manager']],
         ]],
+        'BDM Delete Imported Data (registry, CSV and asset imports)' => ['key' => 'bdm_import_purge', 'href' => '/bdm/imported_data.php', 'match' => ['exact' => ['/bdm/imported_data.php']], 'levels' => [
+            'Permanently delete chosen imports, or all imported BDM data' => ['roles' => ['super_admin']],
+        ]],
         'Broadband AI Report (dashboard, PDF & PowerPoint)' => ['key' => 'broadband_ai_report', 'href' => '/broadband/ai_report.php', 'match' => ['exact' => ['/broadband/ai_report.php']], 'levels' => [
             'View dashboard / export PDF & PowerPoint' => ['roles' => ['admin', 'manager']],
+        ]],
+        'Broadband Setup (Installation Companies)' => ['key' => 'broadband_setup', 'href' => '/broadband/installation_companies.php', 'match' => ['exact' => ['/broadband/installation_companies.php']], 'levels' => [
+            'Add / rename / deactivate installation companies' => ['roles' => ['admin', 'manager']],
         ]],
         'AI Reports' => ['key' => 'ai_reports', 'href' => '/ai_reports/list.php', 'match' => ['dir' => 'ai_reports'], 'levels' => [
             'View / generate' => ['roles' => ['admin', 'manager']],
@@ -170,6 +176,20 @@ function access_level_who_text(array $allowedRoles): string
 function user_accessible_modules(string $role, bool $isSuperAdmin, array $deniedKeys = []): array
 {
     $accessible = [];
+    // Programme portal roles list their own, narrower access (includes/portal_roles.php).
+    if (is_portal_role($role)) {
+        $portalModules = portal_roles()[$role]['modules'];
+        foreach (module_access_definitions() as $module => $def) {
+            if (isset($portalModules[$def['key']])) {
+                $accessible[] = [
+                    'module' => $module, 'key' => $def['key'], 'levels' => $portalModules[$def['key']],
+                    'href' => portal_path_allowed($role, $def['href']) ? $def['href'] : portal_roles()[$role]['home'],
+                    'denied' => !empty($deniedKeys[$def['key']]),
+                ];
+            }
+        }
+        return $accessible;
+    }
     foreach (module_access_definitions() as $module => $def) {
         $levels = [];
         foreach ($def['levels'] as $levelName => $level) {

@@ -28,7 +28,7 @@ include __DIR__ . '/../includes/header.php';
         <li><a href="#indicators">5. Results Framework (Indicators)</a></li>
         <li><a href="#planning">6. Planning &amp; Dispatch</a></li>
         <li><a href="#sites">7. Site Completions &amp; Payment Approval</a></li>
-        <li><a href="#indigent">8. Indigent Applications</a></li>
+        <li><a href="#indigent">8. Beneficiary Applications</a></li>
         <li><a href="#import-export">9. Import &amp; export, batch operations</a></li>
         <li><a href="#ai-reports">10. AI Reports</a></li>
         <li><a href="#data-captured">11. Data Captured</a></li>
@@ -54,7 +54,7 @@ include __DIR__ . '/../includes/header.php';
     <?= doc_screenshot('login.png', 'Login page.') ?>
     <h3>The dashboard</h3>
     <p>After logging in you land on the Dashboard: provincial deployment charts (target vs. actual sites, by
-    province), summary tiles for site completions and indigent applications, Planning &amp; Dispatch activity, and
+    province), summary tiles for site completions and beneficiary applications, Planning &amp; Dispatch activity, and
     recent-activity tables. What you see here depends on your role &mdash; every tile links through to the module
     it summarises.</p>
     <?= doc_screenshot('dashboard.png', 'Dashboard, showing the stat tiles and the provincial target-vs-actual bar chart for every module.') ?>
@@ -204,7 +204,7 @@ include __DIR__ . '/../includes/header.php';
 </div>
 
 <div class="doc-section" id="indigent">
-    <h2>8. Indigent Applications</h2>
+    <h2>8. Beneficiary Applications</h2>
     <p><strong>Who:</strong> admin/manager/installer/data capturer can capture and edit; everyone can view.</p>
     <p>Household data capture for the SABC TV licence concession / set-top-box subsidy in rural areas: applicant
     details, GPS coordinate, household photo, address (with real cascading Province &rarr; District/Metro &rarr;
@@ -213,7 +213,7 @@ include __DIR__ . '/../includes/header.php';
     signs on-screen.</p>
     <h3>To capture an application</h3>
     <ol>
-        <li>Open <strong>Indigent Applications</strong>, click <strong>+ Capture application</strong>.</li>
+        <li>Open <strong>Beneficiary Applications</strong>, click <strong>+ Capture application</strong>.</li>
         <li>Scan or type the ID number.</li>
         <li>Optionally tap <strong>Use current location</strong> for GPS, and attach a household photo.</li>
         <li>Pick the province, then the district/metro (the Local Municipality dropdown then populates for that
@@ -229,15 +229,15 @@ include __DIR__ . '/../includes/header.php';
 
 <div class="doc-section" id="import-export">
     <h2>9. Import &amp; export, batch operations</h2>
-    <p>Findings, Risks, Results Framework, Site Completions, Indigent Applications and Planning &amp; Dispatch all
+    <p>Findings, Risks, Results Framework, Site Completions, Beneficiary Applications and Planning &amp; Dispatch all
     share the same export/import pattern &mdash; learn it once here.</p>
     <h3>Export</h3>
     <p>On each module's list page, admin/manager (and planner, for Planning) see an "Export" card: <strong>Export
     CSV</strong>, <strong>Export Excel</strong>, and (where available) <strong>Export / print PDF</strong>. These
     respect whatever filter is set above them, including a date range where offered. A checkbox per row plus
     "Export selected" buttons let you export only the rows you tick, ignoring the filter.</p>
-    <?= doc_screenshot('indigent-list-export.png', 'The Indigent Applications list, showing row checkboxes and the Import & export card.') ?>
-    <h3>Import (Site Completions, Indigent Applications, Planning &amp; Dispatch)</h3>
+    <?= doc_screenshot('indigent-list-export.png', 'The Beneficiary Applications list, showing row checkboxes and the Import & export card.') ?>
+    <h3>Import (Site Completions, Beneficiary Applications, Planning &amp; Dispatch)</h3>
     <p>These three modules also accept a CSV or Excel (.xlsx) file to bulk-load data. On the Import page you
     choose:</p>
     <ul>
@@ -252,7 +252,7 @@ include __DIR__ . '/../includes/header.php';
     </ul>
     <p>After importing, you get a per-row result: created / updated / duplicate-rejected / invalid, each with a
     reason. Every import run is also logged for an administrator to review on <strong>Data Captured</strong>.</p>
-    <?= doc_screenshot('indigent-import-form.png', 'Indigent Applications\' Import page, showing the file upload field, the duplicate-handling mode selector, and the optional date range fields.') ?>
+    <?= doc_screenshot('indigent-import-form.png', 'Beneficiary Applications\' Import page, showing the file upload field, the duplicate-handling mode selector, and the optional date range fields.') ?>
 </div>
 
 <div class="doc-section" id="ai-reports">
@@ -293,13 +293,13 @@ include __DIR__ . '/../includes/header.php';
         <thead><tr><th>Role</th><th>What they do</th></tr></thead>
         <tbody>
         <tr><td>Admin</td><td>Full access everywhere except the handful of super-admin-exclusive actions below.</td></tr>
-        <tr><td>Super Admin</td><td>Everything Admin has, plus: manage other admin-tier accounts, Settings/SMTP/sample-data seeding, permanent deletes (Indigent/CMS), and the Access Review page below. Not a separate role value &mdash; it's an Admin account with the Super Admin flag set.</td></tr>
+        <tr><td>Super Admin</td><td>Everything Admin has, plus: manage other admin-tier accounts, Settings/SMTP/sample-data seeding, permanent deletes (Beneficiary/CMS), and the Access Review page below. Not a separate role value &mdash; it's an Admin account with the Super Admin flag set.</td></tr>
         <tr><td>Manager</td><td>Manages projects, findings, risks, indicators, planning, AI reports &mdash; not the site completion/payment chain.</td></tr>
         <tr><td>Viewer</td><td>Read-only everywhere.</td></tr>
-        <tr><td>Installer (<code>field_worker</code>)</td><td>Submits site completions; can also be dispatched allocations and capture indigent applications.</td></tr>
+        <tr><td>Installer (<code>field_worker</code>)</td><td>Submits site completions; can also be dispatched allocations and capture beneficiary applications.</td></tr>
         <tr><td>Reviewer (<code>back_office</code>)</td><td>Verifies submitted site completions.</td></tr>
         <tr><td>Approver</td><td>Signs off verified sites as ready for payment.</td></tr>
-        <tr><td>Data Capturer (<code>indigent_capturer</code>)</td><td>Captures indigent applications only &mdash; no site-completion access.</td></tr>
+        <tr><td>Data Capturer (<code>indigent_capturer</code>)</td><td>Captures beneficiary applications only &mdash; no site-completion access.</td></tr>
         <tr><td>Planner</td><td>Dispatches and revises Planning &amp; Dispatch allocations only &mdash; not projects, findings, risks, or the results framework.</td></tr>
         </tbody>
     </table>

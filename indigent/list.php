@@ -17,6 +17,11 @@ if ($province !== '' && in_array($province, sa_provinces(), true)) {
     $where[] = 'a.province = ?';
     $params[] = $province;
 }
+// Registry import phase (1-4).
+if (in_array((int)($_GET['phase'] ?? 0), [1, 2, 3, 4], true)) {
+    $where[] = 'a.import_phase = ?';
+    $params[] = (int)$_GET['phase'];
+}
 if ($search !== '') {
     $where[] = '(a.reference_code LIKE ? OR a.first_name LIKE ? OR a.surname LIKE ? OR a.id_number LIKE ? OR a.village_name LIKE ?)';
     $like = '%' . $search . '%';
@@ -61,14 +66,15 @@ $canCreate = in_array($role, ['admin', 'manager', 'field_worker', 'indigent_capt
 $canManageData = in_array($role, ['admin', 'manager'], true);
 $provinces = sa_provinces();
 $pendingImport = $canManageData ? indigent_registry_pending_counts($pdo) : ['exception' => 0, 'cleansing' => 0];
-$queryString = http_build_query(array_filter(['province' => $province, 'q' => $search, 'date_from' => $dateFrom, 'date_to' => $dateTo]));
+$phase = in_array((int)($_GET['phase'] ?? 0), [1, 2, 3, 4], true) ? (int)$_GET['phase'] : 0;
+$queryString = http_build_query(array_filter(['province' => $province, 'phase' => $phase, 'q' => $search, 'date_from' => $dateFrom, 'date_to' => $dateTo]));
 
-$pageTitle = 'Indigent Applications';
+$pageTitle = 'Beneficiary Applications';
 include __DIR__ . '/../includes/header.php';
 ?>
 <div class="page-header">
     <div>
-        <h1>Indigent Applications</h1>
+        <h1>Beneficiary Applications</h1>
         <p class="subtitle">SABC TV licence concession / set-top-box subsidy — household data capture, rural areas</p>
     </div>
     <div class="actions-row" style="margin:0;">
@@ -98,6 +104,15 @@ include __DIR__ . '/../includes/header.php';
                 <option value="">All provinces</option>
                 <?php foreach ($provinces as $p): ?>
                     <option value="<?= e($p) ?>" <?= $province === $p ? 'selected' : '' ?>><?= e($p) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
+            <label for="phase">Phase</label>
+            <select id="phase" name="phase" onchange="this.form.submit()">
+                <option value="">All phases</option>
+                <?php foreach (indigent_import_phases() as $n => $label): ?>
+                    <option value="<?= $n ?>" <?= $phase === $n ? 'selected' : '' ?>><?= e($label) ?></option>
                 <?php endforeach; ?>
             </select>
         </div>

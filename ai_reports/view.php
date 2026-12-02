@@ -173,7 +173,7 @@ $pageTitle = $report['period_label'] . ' — Integrated Report';
     </div>
 
     <div class="report-section">
-        <h2>Indigent Applications</h2>
+        <h2>Beneficiary Applications</h2>
         <div class="stats-grid">
             <div class="stat-tile"><div class="stat-num"><?= number_format($sections['indigent']['count'] ?? 0) ?></div><div class="stat-label">Applications captured</div></div>
             <div class="stat-tile"><div class="stat-num"><?= number_format($sections['indigent']['tv_count'] ?? 0) ?></div><div class="stat-label">With a functional TV</div></div>

@@ -195,7 +195,7 @@ function indigent_rec_apply(PDO $pdo, array $row, array $recs, int $userId): arr
         $log->execute([$row['id'], $row['batch_id'], $r['rule'], $r['field'], mb_substr($r['from'], 0, 500), mb_substr($r['to'], 0, 500), 'applied', $userId]);
     }
     $data = indigent_registry_normalise($data);
-    $issues = indigent_registry_issues($data, indigent_rec_batch_checked($pdo, (int)$row['batch_id']));
+    $issues = indigent_registry_row_issues($pdo, (int)$row['batch_id'], $data, indigent_rec_batch_checked($pdo, (int)$row['batch_id']));
     $pdo->prepare('UPDATE indigent_import_rows SET data = ?, issues = ? WHERE id = ?')
         ->execute([json_encode($data, JSON_UNESCAPED_UNICODE), json_encode($issues), $row['id']]);
     return $issues;
@@ -315,7 +315,7 @@ function indigent_rec_bulk_step(PDO $pdo, string $op, string $rule, int $batchId
                 continue;
             }
             if ($op === 'drop_requirement') {
-                $new = indigent_registry_issues(json_decode($row['data'], true) ?: [], indigent_rec_batch_checked($pdo, (int)$row['batch_id']));
+                $new = indigent_registry_row_issues($pdo, (int)$row['batch_id'], json_decode($row['data'], true) ?: [], indigent_rec_batch_checked($pdo, (int)$row['batch_id']));
                 if ($new !== $issues) {
                     $pdo->prepare('UPDATE indigent_import_rows SET issues = ? WHERE id = ?')->execute([json_encode($new), $row['id']]);
                     $out['changed']++;

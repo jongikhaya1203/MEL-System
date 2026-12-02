@@ -33,7 +33,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Apply or reject the ticked suggestions for this row.
         $picked = (array)($_POST['rec'] ?? []);
         $recs = array_values(array_filter(
-            indigent_recommendations_for_row($data, indigent_registry_issues($data, $checked), indigent_rec_rejected($pdo, [$id])[$id] ?? []),
+            indigent_recommendations_for_row($data, indigent_registry_row_issues($pdo, (int)$row['batch_id'], $data, $checked), indigent_rec_rejected($pdo, [$id])[$id] ?? []),
             fn($r) => in_array($r['rule'] . '|' . $r['field'], $picked, true)
         ));
         if (!$recs) {
@@ -72,7 +72,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $data[$name] = trim((string)($posted[$name] ?? ''));
     }
     $data = indigent_registry_normalise($data);
-    $issues = indigent_registry_issues($data, $checked);
+    $issues = indigent_registry_row_issues($pdo, (int)$row['batch_id'], $data, $checked);
     $pdo->prepare('UPDATE indigent_import_rows SET data = ?, issues = ? WHERE id = ?')
         ->execute([json_encode($data, JSON_UNESCAPED_UNICODE), json_encode($issues), $id]);
     if ($row['status'] === 'exception') {
@@ -101,7 +101,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     redirect("/indigent/cleanse.php?id=$id");
 }
 
-$issues = indigent_registry_issues($data, $checked);
+$issues = indigent_registry_row_issues($pdo, (int)$row['batch_id'], $data, $checked);
 $issueByField = [];
 foreach ($issues as $i) {
     $issueByField[$i['field']] = $i;

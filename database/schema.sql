@@ -28,6 +28,10 @@ USE usaasa_mel;
 --                distinct, narrower role from manager: can dispatch and
 --                revise allocation deadlines, but not manage projects,
 --                findings, risks or the results framework.
+--   bdm_user, bdm_auditor, bdm_manager, broadband_manager,
+--   broadband_installer, broadband_verification — programme portal roles
+--                that see only their own pages. Each acts with an existing
+--                role's permissions; see includes/portal_roles.php.
 --
 -- Super admin is NOT a separate role value — a super admin is a user with
 -- role='admin' AND is_super_admin=1. This is deliberate: every existing
@@ -45,7 +49,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash VARCHAR(255) NOT NULL,
     full_name     VARCHAR(150) NOT NULL,
     email         VARCHAR(150) NULL,
-    role          ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner') NOT NULL DEFAULT 'viewer',
+    role          ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner','bdm_user','bdm_auditor','bdm_manager','broadband_manager','broadband_installer','broadband_verification') NOT NULL DEFAULT 'viewer',
     is_super_admin TINYINT(1) NOT NULL DEFAULT 0,
     is_active     TINYINT(1) NOT NULL DEFAULT 1,
     must_change_password TINYINT(1) NOT NULL DEFAULT 0,
@@ -61,7 +65,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS is_super_admin TINYINT(1) NOT NULL DE
 
 -- Upgrades an already-created users table (CREATE TABLE above is skipped
 -- once the table exists) to recognise newly-added roles.
-ALTER TABLE users MODIFY COLUMN role ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner') NOT NULL DEFAULT 'viewer';
+ALTER TABLE users MODIFY COLUMN role ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner','bdm_user','bdm_auditor','bdm_manager','broadband_manager','broadband_installer','broadband_verification') NOT NULL DEFAULT 'viewer';
 
 -- ---------------------------------------------------------------------------
 -- User Access Review — supports the super-admin-only Access Review page
@@ -457,6 +461,26 @@ ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS usaasa_rep_signature 
 ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS usaasa_rep_signed_at DATETIME NULL     AFTER usaasa_rep_signature;
 ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS backup_power         CHAR(1) NULL      AFTER wifi_terrestrial;
 ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS backup_power_type    VARCHAR(150) NULL AFTER backup_power;
+-- Installation details: number of access points, gateway router confirmation + its serial (typed or scanned).
+ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS access_points            INT NULL          AFTER installing_company;
+ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS gateway_router_installed CHAR(1) NULL      AFTER access_points;
+ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS router_serial            VARCHAR(150) NULL AFTER gateway_router_installed;
+ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS router_serial_method     VARCHAR(10) NULL  AFTER router_serial;
+-- Infrastructure Type (formerly "Wi-Fi Installation"): VSAT / Terrestrial / Fibre.
+ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS wifi_fibre               CHAR(1) NULL      AFTER wifi_terrestrial;
+
+-- Broadband > Installation Companies: the predefined dropdown on the acceptance form.
+CREATE TABLE IF NOT EXISTS broadband_installation_companies (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    name        VARCHAR(255) NOT NULL UNIQUE,
+    is_active   TINYINT(1) NOT NULL DEFAULT 1,
+    created_by  INT NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+-- Start the list with the companies already typed on acceptance forms.
+INSERT IGNORE INTO broadband_installation_companies (name)
+    SELECT DISTINCT TRIM(installing_company) FROM site_acceptance_forms
+    WHERE installing_company IS NOT NULL AND TRIM(installing_company) <> '';
 ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS backup_power_proof   VARCHAR(255) NULL AFTER backup_power_type;
 ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS download_speed_mbps  DECIMAL(10,2) NULL AFTER backup_power_proof;
 ALTER TABLE site_acceptance_forms ADD COLUMN IF NOT EXISTS upload_speed_mbps    DECIMAL(10,2) NULL AFTER download_speed_mbps;
@@ -1175,7 +1199,7 @@ CREATE TABLE IF NOT EXISTS ad_group_mappings (
     id          INT AUTO_INCREMENT PRIMARY KEY,
     group_dn    VARCHAR(500) NOT NULL,
     group_name  VARCHAR(255) NULL,
-    role        ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner') NOT NULL,
+    role        ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner','bdm_user','bdm_auditor','bdm_manager','broadband_manager','broadband_installer','broadband_verification') NOT NULL,
     dt_body_id  INT NULL,
     priority    INT NOT NULL DEFAULT 100,
     created_by  INT NOT NULL,
@@ -1184,6 +1208,8 @@ CREATE TABLE IF NOT EXISTS ad_group_mappings (
     CONSTRAINT fk_adgm_body FOREIGN KEY (dt_body_id) REFERENCES dt_governance_bodies(id) ON DELETE SET NULL,
     CONSTRAINT fk_adgm_created_by FOREIGN KEY (created_by) REFERENCES users(id)
 ) ENGINE=InnoDB;
+-- Upgrades an existing table to the BDM / Broadband portal roles.
+ALTER TABLE ad_group_mappings MODIFY COLUMN role ENUM('admin','manager','viewer','field_worker','back_office','approver','indigent_capturer','planner','bdm_user','bdm_auditor','bdm_manager','broadband_manager','broadband_installer','broadband_verification') NOT NULL;
 
 -- auth_source='ad': password checked against Active Directory, never stored
 -- locally. role_source='directory': role follows AD group mappings on every
@@ -1364,6 +1390,15 @@ ALTER TABLE indigent_applications
 -- BDM AI Reporting groups beneficiaries by location and by age/gender (derived
 -- from the ID number); this index covers that query so it never reads the rows.
 ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_location (province, district_municipality, local_municipality, id_number);
+
+-- Registry import identification: the province / district / municipality a file covers, and its rollout phase (1-4).
+-- Rows with no location of their own take the import area; rows outside it go to the exception report.
+ALTER TABLE indigent_import_batches ADD COLUMN IF NOT EXISTS area_province VARCHAR(50)  NULL;
+ALTER TABLE indigent_import_batches ADD COLUMN IF NOT EXISTS area_district VARCHAR(150) NULL;
+ALTER TABLE indigent_import_batches ADD COLUMN IF NOT EXISTS area_local    VARCHAR(150) NULL;
+ALTER TABLE indigent_import_batches ADD COLUMN IF NOT EXISTS phase         TINYINT NULL;
+ALTER TABLE indigent_applications   ADD COLUMN IF NOT EXISTS import_phase  TINYINT NULL;
+ALTER TABLE indigent_applications   ADD INDEX IF NOT EXISTS idx_indigent_phase (import_phase);
 -- Cleansing-queue recommendations: every suggested change a user applied or
 -- rejected, with the before/after value (audit trail). A rejected suggestion is
 -- not offered again for that row. Requirement-level decisions ("stop requiring
@@ -1554,6 +1589,19 @@ CREATE TABLE IF NOT EXISTS bdm_report_cache (
 ) ENGINE=InnoDB;
 -- The applications list pages by capture date.
 ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_captured_at (captured_at);
+
+-- ---------------------------------------------------------------------------
+-- BDM imported-data deletion (bdm/imported_data.php, super admin only).
+-- Records created by a CSV/Excel import carry the import run that created
+-- them, so an import can be removed later without touching hand-captured
+-- records: registry imports via import_batch_id, the older application import
+-- and the asset import via import_log_id.
+-- ---------------------------------------------------------------------------
+ALTER TABLE indigent_applications ADD COLUMN IF NOT EXISTS import_log_id INT NULL;
+ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_import_batch (import_batch_id);
+ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_import_log (import_log_id);
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS import_log_id INT NULL;
+ALTER TABLE assets ADD INDEX IF NOT EXISTS idx_assets_import_log (import_log_id);
 
 -- ---------------------------------------------------------------------------
 -- Seed data

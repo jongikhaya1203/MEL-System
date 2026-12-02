@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/sa_municipalities.php';
 require_once __DIR__ . '/ai_report.php';
+require_once __DIR__ . '/portal_roles.php';
 require_once __DIR__ . '/access_matrix.php';
 require_once __DIR__ . '/digital.php';
 require_once __DIR__ . '/secrets.php';
@@ -111,6 +112,9 @@ function role_label(string $role): string
         'back_office' => 'Reviewer',
         'indigent_capturer' => 'Data Capturer',
     ];
+    if (is_portal_role($role)) {
+        return portal_roles()[$role]['label'];
+    }
     return $labels[$role] ?? ucwords(str_replace('_', ' ', $role));
 }
 
@@ -132,7 +136,8 @@ function user_role_badge(array $user): string
     if ($user['role'] === 'admin' && !empty($user['is_super_admin'])) {
         return '<span class="badge badge-role badge-super-admin">Super Admin</span>';
     }
-    return role_badge($user['role']);
+    // A signed-in portal account carries its base role in 'role' — show the portal role.
+    return role_badge($user['portal_role'] ?? $user['role']);
 }
 
 /**

@@ -7,7 +7,7 @@ require_role(['admin']);
 
 $MODULE_LABELS = [
     'sites' => 'Site Completions',
-    'indigent_applications' => 'Indigent Applications',
+    'indigent_applications' => 'Beneficiary Applications',
     'installer_allocations' => 'Planning & Dispatch',
     'broadband_rollout' => 'Broadband — New Sites Awaiting Rollout',
     'indicators' => 'Results Framework (Indicators)',
@@ -56,7 +56,7 @@ $installerId = $_GET['installer_id'] ?? '';
 $capturedFrom = $_GET['captured_from'] ?? '';
 $capturedTo = $_GET['captured_to'] ?? '';
 
-$siteWhere = ["sub.role = 'field_worker'"];
+$siteWhere = ["sub.role IN ('field_worker', 'broadband_installer')"];
 $siteParams = [];
 if ($installerId !== '') {
     $siteWhere[] = 's.submitted_by = ?';
@@ -85,11 +85,11 @@ $installerSites = $siteStmt->fetchAll();
 $installerTotals = $pdo->query(
     "SELECT sub.id, sub.full_name, COUNT(*) AS site_count, COALESCE(SUM(s.households_connected), 0) AS households
      FROM sites s JOIN users sub ON sub.id = s.submitted_by
-     WHERE sub.role = 'field_worker'
+     WHERE sub.role IN ('field_worker', 'broadband_installer')
      GROUP BY sub.id, sub.full_name ORDER BY site_count DESC"
 )->fetchAll();
 
-$installers = $pdo->query("SELECT id, full_name FROM users WHERE role = 'field_worker' ORDER BY full_name")->fetchAll();
+$installers = $pdo->query("SELECT id, full_name FROM users WHERE role IN ('field_worker', 'broadband_installer') ORDER BY full_name")->fetchAll();
 
 $pageTitle = 'Data Captured';
 include __DIR__ . '/../includes/header.php';

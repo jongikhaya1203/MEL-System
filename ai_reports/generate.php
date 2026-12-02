@@ -120,7 +120,7 @@ include __DIR__ . '/../includes/header.php';
                 </select>
             </div>
         </div>
-        <p class="hint">Integrates Findings &amp; Lessons, Risk Register, Results Framework, Site Completions, Indigent Applications, and Planning &amp; Dispatch into one report, with a project/programme progress summary and an overall executive summary.</p>
+        <p class="hint">Integrates Findings &amp; Lessons, Risk Register, Results Framework, Site Completions, Beneficiary Applications, and Planning &amp; Dispatch into one report, with a project/programme progress summary and an overall executive summary.</p>
         <button type="submit" class="btn">Generate report</button>
         <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/ai_reports/list.php">Cancel</a>
     </form>

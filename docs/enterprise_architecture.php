@@ -40,7 +40,7 @@ include __DIR__ . '/../includes/header.php';
     (province-level internet access rollout) and <strong>BDM</strong> (Broadcasting and Digital Migration, set-top
     box distribution) &mdash; end to end: evaluation findings and lessons (C3.5), risk management, a results
     framework against planned targets, field dispatch and progress tracking, the site-completion-to-payment
-    approval chain, and household-level indigent beneficiary data capture for the SABC TV licence concession.
+    approval chain, and household-level beneficiary data capture for the SABC TV licence concession.
     An automated reporting layer (AI Reports) then rolls all of that up into Monthly/Quarterly/Half-Yearly/Yearly
     integrated reports.</p>
     <p>Primary users: field installers, back-office reviewers, payment approvers, dedicated data capturers and
@@ -90,7 +90,7 @@ include __DIR__ . '/../includes/header.php';
         <tr><td><code>indicators/</code></td><td>Results Framework</td><td>projects, users</td></tr>
         <tr><td><code>planning/</code></td><td>Planning &amp; Dispatch</td><td>projects, users, indicators (optional link), <code>sa_municipalities.php</code></td></tr>
         <tr><td><code>sites/</code></td><td>Site Completions &amp; Payment Approval</td><td>projects, users</td></tr>
-        <tr><td><code>indigent/</code></td><td>Indigent Applications</td><td>users, <code>sa_municipalities.php</code></td></tr>
+        <tr><td><code>indigent/</code></td><td>Beneficiary Applications</td><td>users, <code>sa_municipalities.php</code></td></tr>
         <tr><td><code>ai_reports/</code></td><td>AI Reports</td><td>reads from every module above + projects</td></tr>
         <tr><td><code>reports/</code></td><td>Data Captured (admin report)</td><td>import_log, sites, users</td></tr>
         <tr><td><code>projects/</code></td><td>Projects &amp; Programmes</td><td>users</td></tr>
@@ -123,7 +123,7 @@ include __DIR__ . '/../includes/header.php';
         <tr><td>Indicators</td><td><code>indicators</code>, <code>indicator_target_revisions</code>, <code>indicator_actuals</code> (append-only history)</td></tr>
         <tr><td>Planning</td><td><code>installer_allocations</code>, <code>allocation_progress_updates</code> (append-only), <code>allocation_deadline_revisions</code></td></tr>
         <tr><td>Sites</td><td><code>sites</code>, <code>site_poe_documents</code> (append-only)</td></tr>
-        <tr><td>Indigent</td><td><code>indigent_applications</code></td></tr>
+        <tr><td>Beneficiary</td><td><code>indigent_applications</code></td></tr>
         <tr><td>Reporting</td><td><code>ai_reports</code> (frozen JSON snapshot per generated report), <code>import_log</code> (JSON per-row detail per import run)</td></tr>
         <tr><td>Content/config</td><td><code>cms_pages</code>, <code>site_settings</code>, <code>notification_log</code></td></tr>
         </tbody>

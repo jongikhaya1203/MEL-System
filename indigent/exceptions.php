@@ -102,7 +102,7 @@ if (($_GET['download'] ?? '') === 'csv') {
 
 // --- Page data ----------------------------------------------------------------------
 $batches = $pdo->query(
-    "SELECT b.id, b.file_name, b.imported_at, b.total_rows, b.status, b.created_count, b.updated_count, b.checked_fields, u.full_name,
+    "SELECT b.id, b.file_name, b.imported_at, b.total_rows, b.status, b.created_count, b.updated_count, b.checked_fields, u.full_name, b.area_province, b.area_district, b.area_local, b.phase,
             cs.built
      FROM indigent_import_batches b
      JOIN users u ON u.id = b.imported_by
@@ -190,7 +190,8 @@ include __DIR__ . '/../includes/header.php';
             $imp = (int)$b['created_count'] + (int)$b['updated_count'] + ($s['imported'] ?? 0); ?>
             <tr<?= (int)$b['id'] === $batchId ? ' style="background:#fff8e8;"' : '' ?>>
                 <td><?= (int)$b['id'] ?></td>
-                <td><?= e($b['file_name']) ?><?= $b['status'] !== 'done' ? ' <span class="badge badge-progress">' . e($b['status']) . '</span>' : '' ?></td>
+                <td><?= e($b['file_name']) ?><?= $b['status'] !== 'done' ? ' <span class="badge badge-progress">' . e($b['status']) . '</span>' : '' ?>
+                    <?php if ($b['area_province'] || $b['phase']): ?><br><span class="hint"><?= e(implode(' › ', array_filter([$b['area_province'], $b['area_district'], $b['area_local']]))) ?><?= $b['phase'] ? ' &middot; Phase ' . (int)$b['phase'] : '' ?></span><?php endif; ?></td>
                 <td><?= format_datetime($b['imported_at']) ?></td>
                 <td><?= e($b['full_name']) ?></td>
                 <td><?= number_format((int)$b['total_rows']) ?></td>
