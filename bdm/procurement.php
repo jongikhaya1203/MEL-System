@@ -16,12 +16,16 @@ require_role(['admin', 'manager']);
 $user = current_user();
 
 if (isset($_GET['template'])) {
+    // One template per "procured by": USAASA files carry STB, LNB and dish serials; SAPO / Sentech files the STB serial and its source.
+    $tSource = in_array($_GET['src'] ?? '', BDM_PROC_SOURCES, true) ? $_GET['src'] : 'SAPO';
+    $example = ['stb_serial' => 'STB123456789', 'lnb_serial' => 'LNB0098765', 'dish_serial' => 'DSH987654', 'source_file' => 'delivery_note_0042.xlsx',
+                'source_path' => '\\\\fileserver\\BDM\\Procurement\\Phase 2\\', 'supplier' => 'Example Supplier (Pty) Ltd'];
     header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="bdm_procurement_template.csv"');
+    header('Content-Disposition: attachment; filename="bdm_procurement_template_' . strtolower($tSource) . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, array_column(bdm_proc_columns(), 0));
-    fputcsv($out, ['STB123456789', 'delivery_note_0042.xlsx', '\\\\fileserver\\BDM\\Procurement\\Phase 2\\', 'Example Supplier (Pty) Ltd']);
+    fputcsv($out, array_column(bdm_proc_columns($tSource), 0), ',', '"', '');
+    fputcsv($out, array_map(fn($f) => $example[$f], array_keys(bdm_proc_columns($tSource))), ',', '"', '');
     exit;
 }
 
@@ -38,8 +42,8 @@ if (($_GET['export'] ?? '') === 'baseline') {
     header('Content-Disposition: attachment; filename="bdm_procurement_baseline_' . ($src ? strtolower($src) . '_' : '') . ($fPhase ? "phase$fPhase" : 'all') . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['Phase', 'Procured by', 'stb_serial_number', 'source_file', 'source_path', 'supplier', 'Imported']);
-    $s = $pdo->query('SELECT phase, source_org, stb_serial, source_file, source_path, supplier, imported_at FROM bdm_procurement' . $scopeSql . ' ORDER BY phase, id');
+    fputcsv($out, ['Phase', 'Procured by', 'stb_serial_number', 'lnb_serial_number', 'antenna_dish_serial_number', 'source_file', 'source_path', 'supplier', 'Imported']);
+    $s = $pdo->query('SELECT phase, source_org, stb_serial, lnb_serial, dish_serial, source_file, source_path, supplier, imported_at FROM bdm_procurement' . $scopeSql . ' ORDER BY phase, id');
     while ($r = $s->fetch(PDO::FETCH_NUM)) {
         $r[0] = 'Phase ' . $r[0];
         fputcsv($out, $r);
@@ -92,7 +96,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             foreach ($rows as $r) {
                 $rowNo++;
                 if ($map === null) {
-                    [$map, $missing] = bdm_proc_map_header($r);
+                    [$map, $missing] = bdm_proc_map_header($r, $postSource);
                     if ($missing) {
                         $found = implode(', ', array_filter(array_map(fn($h) => trim((string)$h), $r), fn($h) => $h !== ''));
                         throw new RuntimeException('The file is missing ' . (count($missing) === 1 ? 'a mandatory column' : count($missing) . ' mandatory columns')
@@ -103,7 +107,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (count(array_filter($r, fn($v) => trim((string)$v) !== '')) === 0) {
                     continue;
                 }
-                $rec = bdm_proc_row($r, $map) + ['batch_id' => $batchId, 'source_row' => $rowNo];
+                $rec = bdm_proc_row($r, $map, $postSource) + ['batch_id' => $batchId, 'source_row' => $rowNo];
                 $cols = $cols ?? array_keys($rec);
                 $buffer[] = array_values($rec);
                 $count++;
@@ -150,7 +154,15 @@ $byPhase = $pdo->query('SELECT phase, COUNT(*) n, COUNT(DISTINCT supplier) suppl
 $suppliers = $pdo->query('SELECT COALESCE(supplier, \'Not stated\') label, COUNT(*) n FROM bdm_procurement' . $scopeSql . ' GROUP BY label ORDER BY n DESC LIMIT 12')->fetchAll();
 // Counts on the USAASA / SAPO / Sentech filter (within the chosen phase), and the split shown in the baseline summary.
 $sourceCounts = $pdo->query('SELECT COALESCE(source_org, \'\'), COUNT(*) FROM bdm_procurement' . ($fPhase ? " WHERE phase = $fPhase" : '') . ' GROUP BY source_org')->fetchAll(PDO::FETCH_KEY_PAIR);
-$baseDups = (int)$pdo->query('SELECT COUNT(*) FROM (SELECT stb_key FROM bdm_procurement WHERE stb_key IS NOT NULL GROUP BY stb_key HAVING COUNT(*) > 1' . ($fPhase ? " AND SUM(phase = $fPhase) > 0" : '') . ') d')->fetchColumn();
+// Serials that appear more than once in the baseline (rows approved despite being duplicates), per kind of serial.
+$baseDups = [];
+foreach (BDM_PROC_CHECKS as $c => [, $label]) {
+    $n = (int)$pdo->query("SELECT COUNT(*) FROM (SELECT {$c}_key FROM bdm_procurement WHERE {$c}_key IS NOT NULL GROUP BY {$c}_key HAVING COUNT(*) > 1"
+        . ($fPhase ? " AND SUM(phase = $fPhase) > 0" : '') . ') d')->fetchColumn();
+    if ($n) {
+        $baseDups[$label] = $n;
+    }
+}
 $s = $pdo->query("SELECT b.*, u.full_name,
                          (SELECT COUNT(*) FROM bdm_procurement_rows r WHERE r.batch_id = b.id AND " . BDM_PROC_CLEAN . ") clean,
                          (SELECT COUNT(*) FROM bdm_procurement_rows r WHERE r.batch_id = b.id AND r.exception_count > 0) exceptions,
@@ -174,6 +186,8 @@ include __DIR__ . '/../includes/header.php';
 .pr-tab.is-active { background: var(--brand); border-color: var(--brand); color: #fff; }
 .pr-tab small { opacity: .75; margin-left: 4px; }
 .appr-cols { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 14px; padding: 0; list-style: none; }
+.proc-cols { margin-bottom: 8px; }
+.proc-cols .appr-cols { margin: 4px 0 2px; }
 .appr-cols li { font-size: 12.5px; padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--gray-bg); font-family: Consolas, monospace; }
 .appr-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
 .appr-mode { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; cursor: pointer; background: #fff; }
@@ -193,7 +207,7 @@ include __DIR__ . '/../includes/header.php';
         <p class="subtitle">Import procured set-top boxes per phase, flag duplicate STB serials and exceptions, and approve rows into the procurement baseline</p>
     </div>
     <div class="actions-row" style="margin:0;">
-        <a class="btn btn-secondary" href="?template=1">Download template</a>
+        <a class="btn btn-secondary" href="?template=1&amp;src=<?= e($src ?: 'USAASA') ?>">Download <?= e($src ?: 'USAASA') ?> template</a>
         <a class="btn btn-secondary" href="<?= e($link(['export' => 'baseline'])) ?>">Export <?= $src ? e($src) . ' ' : '' ?>baseline<?= $fPhase ? ' (' . e(BDM_PHASES[$fPhase]) . ')' : '' ?> (CSV)</a>
     </div>
 </div>
@@ -215,11 +229,18 @@ include __DIR__ . '/../includes/header.php';
 
 <div class="card">
     <h2>Import a procurement file</h2>
-    <p class="hint" style="margin-top:0;">CSV or Excel (.xlsx), up to <?= number_format(upload_limit_bytes() / 1048576) ?> MB. The first row must hold the column names, and these columns are <strong>mandatory and must be filled on every row</strong>
-        (a blank value is flagged as an exception):</p>
-    <ul class="appr-cols">
-        <?php foreach (bdm_proc_columns() as [$label]): ?><li><?= e($label) ?></li><?php endforeach; ?>
-    </ul>
+    <p class="hint" style="margin-top:0;">CSV or Excel (.xlsx), up to <?= number_format(upload_limit_bytes() / 1048576) ?> MB. The first row must hold the column names. The <strong>mandatory columns depend on who procured the stock</strong>,
+        and must be filled on every row (a blank value is flagged as an exception):</p>
+    <?php foreach (['USAASA' => ['USAASA'], 'SAPO or Sentech' => ['SAPO', 'Sentech']] as $groupLabel => $members): ?>
+        <div class="proc-cols" data-sources="<?= e(implode(' ', $members)) ?>">
+            <strong><?= e($groupLabel) ?>:</strong>
+            <ul class="appr-cols">
+                <?php foreach (bdm_proc_columns($members[0]) as [$label]): ?><li><?= e($label) ?></li><?php endforeach; ?>
+            </ul>
+            <a class="hint" href="?template=1&amp;src=<?= e($members[0]) ?>">Download the <?= e($groupLabel) ?> template</a>
+        </div>
+    <?php endforeach; ?>
+    <p class="hint">Other columns (<?= e(implode(', ', array_column(bdm_proc_all_columns(), 0))) ?>) are read too when the file has them.</p>
     <form method="post" enctype="multipart/form-data" action="<?= e($link()) ?>"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
         <?= import_form_extras('bdm_procurement') ?>
@@ -262,9 +283,21 @@ include __DIR__ . '/../includes/header.php';
         </div>
         <button type="submit" class="btn">Import and check</button>
     </form>
-    <p class="hint" style="margin-bottom:0;"><strong>Duplicates</strong> are rows whose STB serial number appears on another row of the file, or is already in the procurement baseline in any phase
-        (serials are compared without spaces, dashes or letter case). <strong>Exceptions</strong> are blank mandatory fields and STB serials that can't be used (shorter than 4 characters, all zeros, or no letters or digits).</p>
+    <p class="hint" style="margin-bottom:0;"><strong>Duplicates</strong> are rows whose STB, LNB or antenna/dish serial number appears on another row of the file, or is already in the procurement baseline in any phase
+        (serials are compared without spaces, dashes or letter case). <strong>Exceptions</strong> are blank mandatory fields and serials that can't be used (shorter than 4 characters, all zeros, or no letters or digits).</p>
 </div>
+<script>
+// Show only the mandatory columns for the chosen "procured by" (both lists until one is chosen).
+(function () {
+    var radios = document.querySelectorAll('input[name=source_org]'), lists = document.querySelectorAll('.proc-cols');
+    function show() {
+        var chosen = document.querySelector('input[name=source_org]:checked');
+        lists.forEach(function (l) { l.hidden = chosen ? l.getAttribute('data-sources').split(' ').indexOf(chosen.value) < 0 : false; });
+    }
+    radios.forEach(function (r) { r.addEventListener('change', show); });
+    show();
+})();
+</script>
 
 <div class="card">
     <h2>Procurement baseline<?= $src ? ' — ' . e($src) : '' ?><?= $fPhase ? ' — ' . e(BDM_PHASES[$fPhase]) : '' ?></h2>
@@ -305,8 +338,9 @@ include __DIR__ . '/../includes/header.php';
         </table>
         </div>
     </div>
-    <p style="margin-bottom:0;"><?= $baseDups ? '<span class="badge badge-overdue">&#9888; ' . number_format($baseDups) . ' STB serial(s)</span> appear more than once in the baseline (rows approved despite being duplicates).'
-        : '<span class="badge badge-closed">&#10003; No duplicates</span> Every STB serial in the baseline is unique.' ?></p>
+    <p style="margin-bottom:0;"><?= $baseDups ? '<span class="badge badge-overdue">&#9888; Duplicates in the baseline</span> '
+            . e(implode(', ', array_map(fn($l, $n) => number_format($n) . ' ' . strtolower($l) . '(s)', array_keys($baseDups), $baseDups))) . ' appear more than once (rows approved despite being duplicates).'
+        : '<span class="badge badge-closed">&#10003; No duplicates</span> Every STB, LNB and antenna/dish serial in the baseline is unique.' ?></p>
 </div>
 
 <div class="card">

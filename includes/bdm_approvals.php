@@ -75,8 +75,11 @@ function bdm_appr_date(string $raw): ?string
     return $raw === '' ? null : parse_import_date_or_serial($raw);
 }
 
-/** Turns one file row into a bdm_approval_rows record, with its exceptions. */
-function bdm_appr_row(array $row, array $map): array
+/**
+ * Turns one file row into a bdm_approval_rows record, with its exceptions.
+ * $filePhase is the phase chosen for the file; a row whose BDM Phase differs is an exception.
+ */
+function bdm_appr_row(array $row, array $map, ?int $filePhase = null): array
 {
     $get = fn(string $f) => trim(preg_replace('/\s+/u', ' ', (string)($row[$map[$f]] ?? '')));
     $cut = fn(string $v, int $n) => $v === '' ? null : mb_substr($v, 0, $n);
@@ -101,6 +104,9 @@ function bdm_appr_row(array $row, array $map): array
         } else {
             $ex[] = "BDM Phase \"$phaseRaw\" is not Phase 1, 2, 3 or 4";
         }
+    }
+    if ($phase !== null && $filePhase !== null && $phase !== $filePhase) {
+        $ex[] = "BDM Phase $phase does not match the phase chosen for this file (Phase $filePhase)";
     }
 
     $idRaw = $get('id_number');

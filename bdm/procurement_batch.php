@@ -84,10 +84,11 @@ if (isset($_GET['export'])) {
     header('Content-Disposition: attachment; filename="bdm_procurement_' . $id . '_' . $show . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, ['File row', 'Phase', 'stb_serial_number', 'source_file', 'source_path', 'supplier', 'Check result', 'Issues', 'Decision', 'Decision note']);
+    fputcsv($out, ['File row', 'Phase', 'Procured by', 'stb_serial_number', 'lnb_serial_number', 'antenna_dish_serial_number', 'source_file', 'source_path', 'supplier',
+        'Check result', 'Issues', 'Decision', 'Decision note']);
     $rs = $pdo->query("SELECT r.* FROM bdm_procurement_rows r WHERE $where ORDER BY r.source_row");
     while ($r = $rs->fetch()) {
-        fputcsv($out, [$r['source_row'], 'Phase ' . $batch['phase'], $r['stb_serial'], $r['source_file'], $r['source_path'], $r['supplier'],
+        fputcsv($out, [$r['source_row'], 'Phase ' . $batch['phase'], $batch['source_org'], $r['stb_serial'], $r['lnb_serial'], $r['dish_serial'], $r['source_file'], $r['source_path'], $r['supplier'],
             ucfirst(bdm_proc_row_state($r)), implode('; ', bdm_proc_issues($r)), $DECISIONS[$r['decision']], $r['decision_note']]);
     }
     exit;
@@ -135,6 +136,8 @@ include __DIR__ . '/../includes/header.php';
 .pr-tab small { opacity: .75; margin-left: 4px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .appr-table td { vertical-align: top; font-size: 13px; }
+.appr-table .stack div { white-space: nowrap; }
+.appr-table .stack span { color: #6b7783; font-size: 11.5px; margin-right: 4px; }
 .appr-path { font-family: Consolas, monospace; font-size: 12px; word-break: break-all; min-width: 180px; }
 .appr-issues { margin: 0; padding-left: 16px; min-width: 200px; }
 .appr-bulk { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; background: var(--gray-bg); border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; }
@@ -162,7 +165,7 @@ include __DIR__ . '/../includes/header.php';
     <div class="stat-tile"><div class="stat-num"><?= number_format($st['total']) ?></div><div class="stat-label">Rows in the file</div></div>
     <div class="stat-tile"><div class="stat-num"><?= number_format($st['clean']) ?></div><div class="stat-label">&#10003; Clean</div></div>
     <div class="stat-tile<?= $st['exceptions'] ? ' is-overdue' : '' ?>"><div class="stat-num"><?= number_format($st['exceptions']) ?></div><div class="stat-label"><?= $st['exceptions'] ? '&#9888; ' : '' ?>With exceptions</div></div>
-    <div class="stat-tile<?= $st['duplicates'] ? ' is-overdue' : '' ?>"><div class="stat-num"><?= number_format($st['duplicates']) ?></div><div class="stat-label"><?= $st['duplicates'] ? '&#9888; ' : '' ?>Duplicate STB serials</div></div>
+    <div class="stat-tile<?= $st['duplicates'] ? ' is-overdue' : '' ?>"><div class="stat-num"><?= number_format($st['duplicates']) ?></div><div class="stat-label"><?= $st['duplicates'] ? '&#9888; ' : '' ?>Flagged as duplicates</div></div>
     <div class="stat-tile"><div class="stat-num"><?= number_format($st['added'] + $st['approved']) ?></div><div class="stat-label">In the baseline (<?= number_format($st['approved']) ?> approved)</div></div>
     <div class="stat-tile"><div class="stat-num"><?= number_format($st['awaiting']) ?></div><div class="stat-label">Awaiting approval</div></div>
 </div>
@@ -187,12 +190,15 @@ include __DIR__ . '/../includes/header.php';
     <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:16px;">
         <div class="table-wrap">
         <table>
-            <thead><tr><th>Duplicate STB serial</th><th class="num">Rows</th></tr></thead>
+            <thead><tr><th>Duplicate check</th><th class="num">In this file</th><th class="num">Already in baseline</th></tr></thead>
             <tbody>
-                <tr><td><?= $st['dup_in_file'] ? '<a href="' . e($qs(['show' => 'duplicates', 'page' => null])) . '">Also on another row of this file</a>' : 'Also on another row of this file' ?></td>
-                    <td class="num"><?= $st['dup_in_file'] ? '&#9888; ' . number_format($st['dup_in_file']) : '<span class="hint">0</span>' ?></td></tr>
-                <tr><td><?= $st['dup_in_base'] ? '<a href="' . e($qs(['show' => 'duplicates', 'page' => null])) . '">Already in the procurement baseline</a>' : 'Already in the procurement baseline' ?></td>
-                    <td class="num"><?= $st['dup_in_base'] ? '&#9888; ' . number_format($st['dup_in_base']) : '<span class="hint">0</span>' ?></td></tr>
+            <?php foreach (BDM_PROC_CHECKS as $c => [, $label]): $any = $st["f_$c"] + $st["b_$c"]; ?>
+                <tr>
+                    <td><?= $any ? '<a href="' . e($qs(['show' => 'duplicates', 'page' => null])) . '">' . e($label) . '</a>' : e($label) ?></td>
+                    <td class="num"><?= $st["f_$c"] ? '&#9888; ' . number_format($st["f_$c"]) : '<span class="hint">0</span>' ?></td>
+                    <td class="num"><?= $st["b_$c"] ? '&#9888; ' . number_format($st["b_$c"]) : '<span class="hint">0</span>' ?></td>
+                </tr>
+            <?php endforeach; ?>
             </tbody>
         </table>
         </div>
@@ -200,7 +206,7 @@ include __DIR__ . '/../includes/header.php';
         <table>
             <thead><tr><th>Exception</th><th class="num">Rows</th></tr></thead>
             <tbody>
-            <?php if (!$exReasons): ?><tr><td colspan="2"><span class="badge badge-closed">&#10003; None</span> Every row has all mandatory fields filled and a usable STB serial.</td></tr><?php endif; ?>
+            <?php if (!$exReasons): ?><tr><td colspan="2"><span class="badge badge-closed">&#10003; None</span> Every row has all mandatory fields filled and usable serials.</td></tr><?php endif; ?>
             <?php foreach (array_slice($exReasons, 0, 40, true) as $why => $n): ?>
                 <tr><td><?= e($why) ?></td><td class="num"><?= number_format($n) ?></td></tr>
             <?php endforeach; ?>
@@ -233,7 +239,7 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
         <div class="table-wrap">
         <table class="appr-table">
-            <thead><tr><th></th><th>Row</th><th>Result</th><th>STB serial number</th><th>Supplier</th><th>Source file</th><th>Source path</th><th>Issues</th><th>Decision</th></tr></thead>
+            <thead><tr><th></th><th>Row</th><th>Result</th><th>Serial numbers</th><th>Supplier</th><th>Source file</th><th>Source path</th><th>Issues</th><th>Decision</th></tr></thead>
             <tbody>
             <?php foreach ($rows as $r): $state = bdm_proc_row_state($r); $issues = bdm_proc_issues($r); $m = $matches[$r['id']] ?? null; ?>
                 <tr class="row-flag-<?= $state ?>">
@@ -241,18 +247,26 @@ include __DIR__ . '/../includes/header.php';
                     <td class="num"><?= (int)$r['source_row'] ?></td>
                     <td><?= $state === 'clean' ? '<span class="badge badge-closed">&#10003; Clean</span>' : ($state === 'exception' ? '<span class="badge badge-overdue">&#9888; Exception</span>' : '<span class="badge badge-progress">&#9888; Duplicate</span>') ?>
                         <?php if ($state === 'exception' && ($r['dup_file'] || $r['dup_base'])): ?><div style="margin-top:3px;"><span class="badge badge-progress">&#9888; Duplicate</span></div><?php endif; ?></td>
-                    <td><strong><?= e($r['stb_serial'] ?? '—') ?></strong></td>
+                    <td class="stack">
+                        <div><span>STB</span><strong><?= e($r['stb_serial'] ?? '—') ?></strong></div>
+                        <?php if ($r['lnb_serial'] !== null || $batch['source_org'] === 'USAASA'): ?><div><span>LNB</span><?= e($r['lnb_serial'] ?? '—') ?></div><?php endif; ?>
+                        <?php if ($r['dish_serial'] !== null || $batch['source_org'] === 'USAASA'): ?><div><span>Dish</span><?= e($r['dish_serial'] ?? '—') ?></div><?php endif; ?>
+                    </td>
                     <td><?= e($r['supplier'] ?? '—') ?></td>
                     <td><?= e($r['source_file'] ?? '—') ?></td>
                     <td class="appr-path"><?= e($r['source_path'] ?? '—') ?></td>
                     <td>
                         <?php if ($issues): ?><ul class="appr-issues"><?php foreach ($issues as $i): ?><li><?= e($i) ?></li><?php endforeach; ?></ul><?php else: ?><span class="hint">None</span><?php endif; ?>
-                        <?php if ($m && ($m['file'] || $m['base'])): ?>
+                        <?php if ($m): ?>
                             <details class="appr-match"><summary>Where are the duplicates?</summary><ul>
-                                <?php if ($m['file']): ?><li>Also on file row<?= count($m['file']) > 1 ? 's' : '' ?> <?= e(implode(', ', $m['file'])) ?></li><?php endif; ?>
-                                <?php foreach ($m['base'] as $b): ?>
-                                    <li>In the baseline: Phase <?= (int)$b['phase'] ?><?= $b['source_org'] ? ' (' . e($b['source_org']) . ')' : '' ?>, <?= e($b['supplier'] ?? 'no supplier') ?>, from <?= e($b['source_file'] ?? '—') ?> (<?= e(format_date($b['imported_at'])) ?>)</li>
-                                <?php endforeach; ?>
+                            <?php foreach ($m as $one): ?>
+                                <li><strong><?= e($one['check']) ?> <?= e((string)$one['value']) ?></strong>:
+                                    <?php if ($one['file']): ?>also on file row<?= count($one['file']) > 1 ? 's' : '' ?> <?= e(implode(', ', $one['file'])) ?><?= $one['base'] ? '; ' : '' ?><?php endif; ?>
+                                    <?php if ($one['base']): ?>in the baseline:
+                                        <?= e(implode('; ', array_map(fn($b) => 'Phase ' . $b['phase'] . ($b['source_org'] ? ' (' . $b['source_org'] . ')' : '') . ', ' . ($b['supplier'] ?? 'no supplier')
+                                            . ($b['source_file'] ? ', from ' . $b['source_file'] : '') . ' (' . format_date($b['imported_at']) . ')', $one['base']))) ?>
+                                    <?php endif; ?></li>
+                            <?php endforeach; ?>
                             </ul></details>
                         <?php endif; ?>
                     </td>

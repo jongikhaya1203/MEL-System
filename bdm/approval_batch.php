@@ -157,7 +157,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1><?= e($batch['file_name']) ?></h1>
-        <p class="subtitle"><?= e($batch['agency']) ?> · <?= e($batch['province']) ?> · <?= $batch['mode'] === 'baseline' ? 'Updated the baseline' : 'Check only' ?>
+        <p class="subtitle"><?= $batch['phase'] ? e(BDM_PHASES[(int)$batch['phase']] ?? '') . ' · ' : '' ?><?= e($batch['agency']) ?> · <?= e($batch['province']) ?> ·<?= $batch['mode'] === 'baseline' ? 'Updated the baseline' : 'Check only' ?>
             · imported <?= e(format_datetime($batch['imported_at'])) ?><?= $batch['full_name'] ? ' by ' . e($batch['full_name']) : '' ?></p>
     </div>
     <div class="actions-row" style="margin:0;">

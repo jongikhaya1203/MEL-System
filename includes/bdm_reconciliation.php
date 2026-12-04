@@ -28,7 +28,9 @@ function bdm_recon_types(): array
             'issued' => ['bdm_issued', 'stb_key', 'stb_serial', 'phase', 'id_key'],
             'installed' => ['bdm_installations', 'serial_key', 'serial_number', 'phase', 'id_number'],
         ], 'stock' => "SELECT serial_key k FROM assets WHERE status = 'in_stock' AND serial_key IS NOT NULL"],
+        // Dish serials are procured in USAASA procurement files (antenna_dish_serial_number).
         'dish' => ['label' => 'Dishes', 'serial' => 'Antenna/dish serial', 'stages' => [
+            'procured' => ['bdm_procurement', 'dish_key', 'dish_serial', 'phase', null],
             'issued' => ['bdm_issued', 'dish_key', 'dish_serial', 'phase', 'id_key'],
             'installed' => ['bdm_installations', 'dish_key', 'dish_serial', 'phase', 'id_number'],
         ], 'stock' => null],
@@ -41,13 +43,7 @@ function bdm_recon_types(): array
  */
 function bdm_recon_categories(string $type): array
 {
-    if ($type === 'dish') {
-        return [
-            '011' => ['Issued and installed', 'Issued and then installed — reconciled.', 'good'],
-            '010' => ['Issued, not yet installed', 'Issued to an installer but no installation recorded yet.', 'warning'],
-            '001' => ['Installed without an issue record', 'Installed, but never recorded as issued.', 'serious'],
-        ];
-    }
+    // Set-top boxes and dishes both go procured -> issued -> installed.
     return [
         '111' => ['Fully reconciled', 'Procured, issued and installed.', 'good'],
         '100' => ['Procured, not yet issued', 'Procured but not issued — it should be in stock.', 'info'],

@@ -1754,6 +1754,9 @@ CREATE TABLE IF NOT EXISTS bdm_approval_rows (
     KEY idx_bdm_appr_row_id (id_key),
     CONSTRAINT fk_bdm_appr_row_batch FOREIGN KEY (batch_id) REFERENCES bdm_approval_batches(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+-- The phase chosen when importing an approvals file; rows whose BDM Phase differs are exceptions.
+ALTER TABLE bdm_approval_batches ADD COLUMN IF NOT EXISTS phase TINYINT NULL;
+ALTER TABLE bdm_approval_batches ADD INDEX IF NOT EXISTS idx_bdm_appr_batch_phase (phase);
 
 -- ---------------------------------------------------------------------------
 -- BDM Procurement (bdm/procurement.php): set-top boxes procured per phase.
@@ -1820,6 +1823,20 @@ CREATE TABLE IF NOT EXISTS bdm_procurement_rows (
 ALTER TABLE bdm_procurement         ADD COLUMN IF NOT EXISTS source_org VARCHAR(20) NULL;
 ALTER TABLE bdm_procurement         ADD INDEX IF NOT EXISTS idx_bdm_proc_source (source_org);
 ALTER TABLE bdm_procurement_batches ADD COLUMN IF NOT EXISTS source_org VARCHAR(20) NULL;
+-- LNB and antenna/dish serials (mandatory in USAASA procurement files). dup_file / dup_base
+-- become bitmasks: 1 STB serial, 2 LNB serial, 4 antenna/dish serial (1 kept its meaning).
+ALTER TABLE bdm_procurement      ADD COLUMN IF NOT EXISTS lnb_serial  VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement      ADD COLUMN IF NOT EXISTS lnb_key     VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement      ADD COLUMN IF NOT EXISTS dish_serial VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement      ADD COLUMN IF NOT EXISTS dish_key    VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement      ADD INDEX IF NOT EXISTS idx_bdm_proc_lnb (lnb_key);
+ALTER TABLE bdm_procurement      ADD INDEX IF NOT EXISTS idx_bdm_proc_dish (dish_key);
+ALTER TABLE bdm_procurement_rows ADD COLUMN IF NOT EXISTS lnb_serial  VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement_rows ADD COLUMN IF NOT EXISTS lnb_key     VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement_rows ADD COLUMN IF NOT EXISTS dish_serial VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement_rows ADD COLUMN IF NOT EXISTS dish_key    VARCHAR(80) NULL;
+ALTER TABLE bdm_procurement_rows ADD INDEX IF NOT EXISTS idx_bdm_proc_rows_lnb (lnb_key);
+ALTER TABLE bdm_procurement_rows ADD INDEX IF NOT EXISTS idx_bdm_proc_rows_dish (dish_key);
 
 -- ---------------------------------------------------------------------------
 -- BDM Issued Stock (bdm/issued.php): set-top boxes and dishes issued per phase.

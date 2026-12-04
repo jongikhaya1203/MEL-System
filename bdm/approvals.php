@@ -34,6 +34,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $beginError = import_begin($pdo, 'bdm_approvals', $_FILES['import_file'] ?? null);
     $province = trim((string)($_POST['province'] ?? ''));
     $agency = (string)($_POST['agency'] ?? '');
+    $phase = (int)($_POST['phase'] ?? 0);
     $mode = ($_POST['mode'] ?? '') === 'baseline' ? 'baseline' : 'check';
     $file = $_FILES['import_file'] ?? [];
     $readError = null;
@@ -41,6 +42,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($beginError) {
         $error = $beginError;
+    } elseif (!isset(BDM_PHASES[$phase])) {
+        $error = 'Choose the phase this file is for: Phase 1, 2, 3 or 4.';
     } elseif (!in_array($province, sa_provinces(), true)) {
         $error = 'Choose the province this file covers.';
     } elseif (!in_array($agency, BDM_AGENCIES, true)) {
@@ -53,8 +56,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $fileName = mb_substr((string)($file['name'] ?? 'upload'), 0, 255);
             $logId = log_import_run($pdo, 'bdm_approvals', $mode === 'baseline' ? 'add' : 'check', $fileName, null, null, 0, 0, 0, 0, 0, [], (int)$user['id']);
             $pdo->prepare('UPDATE import_log SET area_province = ? WHERE id = ?')->execute([$province, $logId]);
-            $pdo->prepare('INSERT INTO bdm_approval_batches (import_log_id, file_name, province, agency, mode, imported_by) VALUES (?, ?, ?, ?, ?, ?)')
-                ->execute([$logId, $fileName, $province, $agency, $mode, (int)$user['id']]);
+            $pdo->prepare('INSERT INTO bdm_approval_batches (import_log_id, file_name, province, agency, phase, mode, imported_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
+                ->execute([$logId, $fileName, $province, $agency, $phase, $mode, (int)$user['id']]);
             $batchId = (int)$pdo->lastInsertId();
 
             $map = null;
@@ -84,7 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if (count(array_filter($r, fn($v) => trim((string)$v) !== '')) === 0) {
                     continue;
                 }
-                $rec = bdm_appr_row($r, $map) + ['batch_id' => $batchId, 'source_row' => $rowNo];
+                $rec = bdm_appr_row($r, $map, $phase) + ['batch_id' => $batchId, 'source_row' => $rowNo];
                 $cols = $cols ?? array_keys($rec);
                 $buffer[] = array_values($rec);
                 $count++;
@@ -112,7 +115,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if (session_status() !== PHP_SESSION_ACTIVE) { session_start(); }
 
-            flash('success', number_format($st['total']) . ' row(s) checked: ' . number_format($st['clean']) . ' clean, '
+            flash('success', BDM_PHASES[$phase] . ', ' . $agency . ', ' . $province . ': ' . number_format($st['total']) . ' row(s) checked: ' . number_format($st['clean']) . ' clean, '
                 . number_format($st['exceptions']) . ' with exceptions, ' . number_format($st['duplicates']) . ' flagged as duplicates.'
                 . ($mode === 'baseline' ? ' ' . number_format($added) . ' clean row(s) added to the baseline.' : ' Nothing was added to the baseline (check only).')
                 . ($st['awaiting'] ? ' ' . number_format($st['awaiting']) . ' flagged row(s) are waiting for approval.' : ''));
@@ -129,8 +132,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // --- Imported files (filtered by the preselected province / agency) ----------
 $fProvince = in_array($_GET['province'] ?? '', sa_provinces(), true) ? $_GET['province'] : '';
 $fAgency = in_array($_GET['agency'] ?? '', BDM_AGENCIES, true) ? $_GET['agency'] : '';
+$fPhase = isset(BDM_PHASES[(int)($_GET['phase'] ?? 0)]) ? (int)$_GET['phase'] : 0;
 $where = ['1 = 1'];
 $params = [];
+if ($fPhase) {
+    $where[] = 'b.phase = ?';
+    $params[] = $fPhase;
+}
 if ($fProvince) {
     $where[] = 'b.province = ?';
     $params[] = $fProvince;
@@ -151,6 +159,9 @@ $s->execute($params);
 $batches = $s->fetchAll();
 $selProvince = (string)($_POST['province'] ?? $fProvince);
 $selAgency = (string)($_POST['agency'] ?? $fAgency);
+$selPhase = (int)($_POST['phase'] ?? $fPhase);
+// Files per phase, for the counts on the phase filter.
+$phaseFiles = $pdo->query('SELECT COALESCE(phase, 0), COUNT(*) FROM bdm_approval_batches GROUP BY phase')->fetchAll(PDO::FETCH_KEY_PAIR);
 $selMode = (string)($_POST['mode'] ?? 'check');
 
 $pageTitle = 'BDM Approvals';
@@ -166,6 +177,10 @@ include __DIR__ . '/../includes/header.php';
 .appr-mode strong { display: block; margin-bottom: 2px; }
 .appr-filter { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
 .appr-filter .field { margin: 0; min-width: 180px; }
+.phase-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.phase-pick label { display: flex; gap: 6px; align-items: center; margin: 0; padding: 8px 14px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-weight: 600; background: #fff; }
+.phase-pick label:has(input:checked) { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.phase-pick input { width: auto; margin: 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 </style>
 
@@ -193,6 +208,15 @@ include __DIR__ . '/../includes/header.php';
         <?= csrf_field() ?>
         <?= import_form_extras('bdm_approvals') ?>
         <div class="form-grid">
+            <div class="field full">
+                <label>Approval for phase</label>
+                <div class="phase-pick" role="radiogroup" aria-label="Approval for phase">
+                    <?php foreach (BDM_PHASES as $n => $label): ?>
+                        <label><input type="radio" name="phase" value="<?= $n ?>" required <?= $selPhase === $n ? 'checked' : '' ?>> <?= e($label) ?></label>
+                    <?php endforeach; ?>
+                </div>
+                <p class="hint" style="margin:4px 0 0;">Each row's <em>BDM Phase</em> must match this phase; a row for another phase is flagged as an exception.</p>
+            </div>
             <div class="field">
                 <label for="province">Province</label>
                 <select id="province" name="province" required>
@@ -242,6 +266,13 @@ include __DIR__ . '/../includes/header.php';
     <h2>Imported files</h2>
     <form method="get" class="appr-filter">
         <div class="field">
+            <label for="f_phase">Phase</label>
+            <select id="f_phase" name="phase" onchange="this.form.submit()">
+                <option value="">All phases (<?= number_format(array_sum($phaseFiles)) ?>)</option>
+                <?php foreach (BDM_PHASES as $n => $label): ?><option value="<?= $n ?>" <?= $fPhase === $n ? 'selected' : '' ?>><?= e($label) ?> (<?= number_format($phaseFiles[$n] ?? 0) ?>)</option><?php endforeach; ?>
+            </select>
+        </div>
+        <div class="field">
             <label for="f_province">Province</label>
             <select id="f_province" name="province" onchange="this.form.submit()">
                 <option value="">All provinces</option>
@@ -258,17 +289,18 @@ include __DIR__ . '/../includes/header.php';
         <noscript><button class="btn btn-sm" type="submit">Filter</button></noscript>
     </form>
     <?php if (!$batches): ?>
-        <p class="hint">No files imported<?= $fProvince || $fAgency ? ' for this selection' : '' ?> yet.</p>
+        <p class="hint">No files imported<?= $fPhase || $fProvince || $fAgency ? ' for this selection' : '' ?> yet.</p>
     <?php else: ?>
     <div class="table-wrap">
     <table>
-        <thead><tr><th>Imported</th><th>File</th><th>Agency</th><th>Province</th><th>Import</th><th class="num">Rows</th><th class="num">Clean</th>
+        <thead><tr><th>Imported</th><th>File</th><th>Phase</th><th>Agency</th><th>Province</th><th>Import</th><th class="num">Rows</th><th class="num">Clean</th>
             <th class="num">Exceptions</th><th class="num">Duplicates</th><th class="num">In baseline</th><th>Awaiting approval</th><th>By</th></tr></thead>
         <tbody>
         <?php foreach ($batches as $b): ?>
             <tr>
                 <td><?= e(format_datetime($b['imported_at'])) ?></td>
                 <td><a href="<?= APP_BASE_URL ?>/bdm/approval_batch.php?id=<?= (int)$b['id'] ?>"><?= e($b['file_name']) ?></a></td>
+                <td><?= $b['phase'] ? e(BDM_PHASES[(int)$b['phase']] ?? '') : '<span class="hint">—</span>' ?></td>
                 <td><?= e($b['agency']) ?></td>
                 <td><?= e($b['province']) ?></td>
                 <td><?= $b['mode'] === 'baseline' ? 'Updated baseline' : 'Check only' ?></td>

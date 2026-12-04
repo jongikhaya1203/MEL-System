@@ -76,7 +76,7 @@ function bdm_recon_flag(array $r, string $check): bool
 
 // --- Figures -------------------------------------------------------------------
 $tot = $pdo->query("SELECT COUNT(*) serials, SUM(r.procured > 0) procured, SUM(r.issued > 0) issued, SUM(r.installed > 0) installed,
-                           SUM(r.code = '" . ($type === 'stb' ? '111' : '011') . "') reconciled, SUM(r.code = '100' AND r.in_stock > 0) proc_in_stock
+                           SUM(r.code = '111') reconciled, SUM(r.code = '100' AND r.in_stock > 0) proc_in_stock
                     FROM recon r WHERE $phaseSql")->fetch();
 $tot = array_map('intval', $tot);
 $byCat = $pdo->query("SELECT r.code, COUNT(*) n FROM recon r WHERE $phaseSql GROUP BY r.code")->fetchAll(PDO::FETCH_KEY_PAIR);
@@ -93,7 +93,7 @@ $byPhase = [];
 foreach (BDM_PHASES as $n => $l) {
     $bit = 1 << ($n - 1);
     $byPhase[$n] = array_map('intval', $pdo->query("SELECT COUNT(*) serials, SUM(r.procured > 0) procured, SUM(r.issued > 0) issued, SUM(r.installed > 0) installed,
-                                                    SUM(r.code = '" . ($type === 'stb' ? '111' : '011') . "') reconciled FROM recon r WHERE (r.phases & $bit) > 0")->fetch());
+                                                    SUM(r.code = '111') reconciled FROM recon r WHERE (r.phases & $bit) > 0")->fetch());
 }
 
 // --- List ----------------------------------------------------------------------------
@@ -170,7 +170,7 @@ tr.is-active td { background: var(--gray-bg); }
     <?php endif; ?>
     <div class="rc-stage"><div class="lbl">Issued</div><div class="n"><?= number_format($tot['issued']) ?></div><div class="hint">Issued Stock</div></div>
     <div class="rc-stage"><div class="lbl">Installed</div><div class="n"><?= number_format($tot['installed']) ?></div><div class="hint">Installations</div></div>
-    <div class="rc-stage"><div class="lbl">&#10003; Reconciled</div><div class="n"><?= $pct($tot['reconciled'], $tot['serials']) ?></div><div class="hint"><?= number_format($tot['reconciled']) ?> <?= $type === 'stb' ? 'procured, issued and installed' : 'issued and installed' ?></div></div>
+    <div class="rc-stage"><div class="lbl">&#10003; Reconciled</div><div class="n"><?= $pct($tot['reconciled'], $tot['serials']) ?></div><div class="hint"><?= number_format($tot['reconciled']) ?> procured, issued and installed</div></div>
 </div>
 
 <div class="card">
