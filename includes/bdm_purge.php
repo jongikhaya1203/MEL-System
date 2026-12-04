@@ -20,7 +20,9 @@
  */
 require_once __DIR__ . '/indigent_registry.php';
 
-const BDM_PURGE_LOG_MODULES = ['indigent_applications' => 'Beneficiary CSV import', 'bdm_assets' => 'Asset import'];
+const BDM_PURGE_LOG_MODULES = ['indigent_applications' => 'Beneficiary CSV import', 'bdm_assets' => 'Asset import',
+                               'bdm_installations' => 'Installation import (Progress Report)', 'bdm_approvals' => 'Approvals file (USAASA / Sentech)',
+                               'bdm_procurement' => 'Procurement file (STB serials)', 'bdm_issued' => 'Issued-stock file'];
 
 /** Every BDM import that can be listed, newest first. Each: key, type, file, when, by, status, counts, deletable. */
 function bdm_import_runs(PDO $pdo): array
@@ -38,24 +40,49 @@ function bdm_import_runs(PDO $pdo): array
             'key' => 'batch:' . $b['id'], 'type' => 'Beneficiary registry import', 'ref' => 'Batch #' . $b['id'],
             'file' => $b['file_name'], 'when' => $b['imported_at'], 'by' => $b['full_name'], 'status' => $b['status'],
             'note' => trim($area . ($b['phase'] ? ($area ? ' · ' : '') . 'Phase ' . $b['phase'] : '')),
-            'staged' => (int)$b['total_rows'], 'applications' => (int)$appCount->fetchColumn(), 'assets' => 0, 'deletable' => true,
+            'staged' => (int)$b['total_rows'], 'applications' => (int)$appCount->fetchColumn(), 'assets' => 0, 'installations' => 0, 'deletable' => true,
         ];
     }
     $in = implode(',', array_map([$pdo, 'quote'], array_keys(BDM_PURGE_LOG_MODULES)));
     $logs = $pdo->query(
-        "SELECT l.id, l.module, l.file_name, l.imported_at, l.created_count, u.full_name,
+        "SELECT l.id, l.module, l.file_name, l.imported_at, l.created_count, u.full_name, l.area_province, l.area_district, l.area_local,
                 (SELECT COUNT(*) FROM indigent_applications a WHERE a.import_log_id = l.id) apps,
-                (SELECT COUNT(*) FROM assets s WHERE s.import_log_id = l.id) assets
+                (SELECT COUNT(*) FROM assets s WHERE s.import_log_id = l.id) assets,
+                (SELECT COUNT(*) FROM bdm_installations t WHERE t.import_log_id = l.id) installations,
+                (SELECT MIN(t.phase) FROM bdm_installations t WHERE t.import_log_id = l.id) phase,
+                (SELECT COUNT(*) FROM bdm_approval_rows ar JOIN bdm_approval_batches ab ON ab.id = ar.batch_id WHERE ab.import_log_id = l.id) approval_rows,
+                (SELECT CONCAT(ab.agency, ' · ', ab.province) FROM bdm_approval_batches ab WHERE ab.import_log_id = l.id LIMIT 1) approval_note,
+                (SELECT COUNT(*) FROM bdm_procurement_rows pr JOIN bdm_procurement_batches pb ON pb.id = pr.batch_id WHERE pb.import_log_id = l.id) procurement_rows,
+                (SELECT COUNT(*) FROM bdm_procurement p WHERE p.import_log_id = l.id) procured,
+                (SELECT pb.phase FROM bdm_procurement_batches pb WHERE pb.import_log_id = l.id LIMIT 1) procurement_phase,
+                (SELECT COUNT(*) FROM bdm_issued_rows ir JOIN bdm_issued_batches ib ON ib.id = ir.batch_id WHERE ib.import_log_id = l.id) issued_rows,
+                (SELECT COUNT(*) FROM bdm_issued i WHERE i.import_log_id = l.id) issued,
+                (SELECT ib.phase FROM bdm_issued_batches ib WHERE ib.import_log_id = l.id LIMIT 1) issued_phase
          FROM import_log l LEFT JOIN users u ON u.id = l.imported_by WHERE l.module IN ($in) ORDER BY l.imported_at DESC"
     )->fetchAll();
     foreach ($logs as $l) {
-        $tagged = (int)$l['apps'] + (int)$l['assets'];
-        $untraceable = $tagged === 0 && (int)$l['created_count'] > 0;
+        $tagged = (int)$l['apps'] + (int)$l['assets'] + (int)$l['installations'];
+        // Installation imports always tag their rows; 0 rows left means a later "replace" removed them.
+        $untraceable = $tagged === 0 && (int)$l['created_count'] > 0 && !in_array($l['module'], ['bdm_installations', 'bdm_approvals', 'bdm_procurement', 'bdm_issued'], true);
+        $note = $untraceable ? "Imported before tracking began — its {$l['created_count']} record(s) can't be identified, so they can't be deleted here." : '';
+        if ($l['module'] === 'bdm_installations') {
+            $area = implode(' › ', array_filter([$l['area_province'], $l['area_district'], $l['area_local']]));
+            $note = ($l['phase'] ? 'Phase ' . $l['phase'] : 'Its installations were replaced by a later import.') . ($area ? ' · ' . $area : '');
+        }
+        if ($l['module'] === 'bdm_approvals') {
+            $note = (string)$l['approval_note'] . ' · ' . number_format((int)$l['installations']) . ' row(s) in the baseline';
+        }
+        if ($l['module'] === 'bdm_procurement') {
+            $note = 'Phase ' . $l['procurement_phase'] . ' · ' . number_format((int)$l['procured']) . ' STB(s) in the procurement baseline';
+        }
+        if ($l['module'] === 'bdm_issued') {
+            $note = 'Phase ' . $l['issued_phase'] . ' · ' . number_format((int)$l['issued']) . ' item(s) in the issued-stock baseline';
+        }
         $runs[] = [
             'key' => 'log:' . $l['id'], 'type' => BDM_PURGE_LOG_MODULES[$l['module']], 'ref' => 'Import #' . $l['id'],
-            'file' => $l['file_name'], 'when' => $l['imported_at'], 'by' => $l['full_name'], 'status' => 'done',
-            'note' => $untraceable ? "Imported before tracking began — its {$l['created_count']} record(s) can't be identified, so they can't be deleted here." : '',
-            'staged' => 0, 'applications' => (int)$l['apps'], 'assets' => (int)$l['assets'], 'deletable' => !$untraceable,
+            'file' => $l['file_name'], 'when' => $l['imported_at'], 'by' => $l['full_name'], 'status' => 'done', 'note' => $note,
+            'staged' => (int)$l['approval_rows'] + (int)$l['procurement_rows'] + (int)$l['procured'] + (int)$l['issued_rows'] + (int)$l['issued'], 'applications' => (int)$l['apps'], 'assets' => (int)$l['assets'], 'installations' => (int)$l['installations'],
+            'deletable' => !$untraceable,
         ];
     }
     usort($runs, fn($a, $b) => strcmp((string)$b['when'], (string)$a['when']));
@@ -79,12 +106,12 @@ function bdm_purge_start(PDO $pdo, $selection): array
         return [null, 'Choose at least one import to delete.'];
     }
     $job = ['batches' => [], 'logs' => [], 'labels' => [], 'total' => 0, 'all' => $selection === 'all',
-            'done' => ['rows' => 0, 'applications' => 0, 'assets' => 0, 'files' => 0, 'imports' => 0], 'started' => time()];
+            'done' => ['rows' => 0, 'applications' => 0, 'assets' => 0, 'installations' => 0, 'files' => 0, 'imports' => 0], 'started' => time()];
     foreach ($runs as $key => $r) {
         [$kind, $id] = explode(':', $key);
         $job[$kind === 'batch' ? 'batches' : 'logs'][] = (int)$id;
         $job['labels'][] = $r['ref'] . ' (' . $r['file'] . ')';
-        $job['total'] += $r['staged'] + $r['applications'] + $r['assets'];
+        $job['total'] += $r['staged'] + $r['applications'] + $r['assets'] + $r['installations'];
     }
     // A batch that is still importing is stopped first, so nothing new is added while it is deleted.
     foreach ($job['batches'] as $id) {
@@ -160,6 +187,52 @@ function bdm_purge_step(PDO $pdo, array &$job, float $budget = 4.0): bool
                 $job['done']['assets'] += $n;
                 continue;
             }
+            $n = $pdo->exec('DELETE FROM bdm_installations WHERE import_log_id = ' . $id . ' LIMIT 10000');
+            if ($n > 0) {
+                $job['done']['installations'] = ($job['done']['installations'] ?? 0) + $n;
+                continue;
+            }
+            // An issued-stock file's baseline items and staged rows. Stock it moved to installed goes back to not installed.
+            $pdo->exec("UPDATE bdm_issued SET install_status = 'not_installed', installed_log_id = NULL, installed_at = NULL WHERE installed_log_id = $id AND (import_log_id IS NULL OR import_log_id <> $id)");
+            $n = $pdo->exec('DELETE FROM bdm_issued WHERE import_log_id = ' . $id . ' LIMIT 10000');
+            if ($n > 0) {
+                $job['done']['rows'] += $n;
+                continue;
+            }
+            $ib = (int)$pdo->query('SELECT id FROM bdm_issued_batches WHERE import_log_id = ' . $id . ' LIMIT 1')->fetchColumn();
+            if ($ib) {
+                $n = $pdo->exec('DELETE FROM bdm_issued_rows WHERE batch_id = ' . $ib . ' LIMIT 10000');
+                if ($n > 0) {
+                    $job['done']['rows'] += $n;
+                    continue;
+                }
+                $pdo->exec('DELETE FROM bdm_issued_batches WHERE id = ' . $ib);
+            }
+            // A procurement file's baseline STBs and staged rows, then an approvals file's staged rows, go next, in chunks.
+            $n = $pdo->exec('DELETE FROM bdm_procurement WHERE import_log_id = ' . $id . ' LIMIT 10000');
+            if ($n > 0) {
+                $job['done']['rows'] += $n;
+                continue;
+            }
+            $pb = (int)$pdo->query('SELECT id FROM bdm_procurement_batches WHERE import_log_id = ' . $id . ' LIMIT 1')->fetchColumn();
+            if ($pb) {
+                $n = $pdo->exec('DELETE FROM bdm_procurement_rows WHERE batch_id = ' . $pb . ' LIMIT 10000');
+                if ($n > 0) {
+                    $job['done']['rows'] += $n;
+                    continue;
+                }
+                $pdo->exec('DELETE FROM bdm_procurement_batches WHERE id = ' . $pb);
+            }
+            // An approvals file's staged rows (its exception report) go next, in chunks.
+            $ab = (int)$pdo->query('SELECT id FROM bdm_approval_batches WHERE import_log_id = ' . $id . ' LIMIT 1')->fetchColumn();
+            if ($ab) {
+                $n = $pdo->exec('DELETE FROM bdm_approval_rows WHERE batch_id = ' . $ab . ' LIMIT 10000');
+                if ($n > 0) {
+                    $job['done']['rows'] += $n;
+                    continue;
+                }
+                $pdo->exec('DELETE FROM bdm_approval_batches WHERE id = ' . $ab);
+            }
             $pdo->prepare('DELETE FROM import_log WHERE id = ?')->execute([$id]);
             $job['done']['imports']++;
             array_shift($job['logs']);
@@ -174,6 +247,6 @@ function bdm_purge_step(PDO $pdo, array &$job, float $budget = 4.0): bool
 /** Progress as a whole percentage of the records the job set out to delete. */
 function bdm_purge_percent(array $job): int
 {
-    $done = $job['done']['rows'] + $job['done']['applications'] + $job['done']['assets'];
+    $done = $job['done']['rows'] + $job['done']['applications'] + $job['done']['assets'] + ($job['done']['installations'] ?? 0);
     return $job['total'] > 0 ? min(99, (int)floor($done / $job['total'] * 100)) : 0;
 }

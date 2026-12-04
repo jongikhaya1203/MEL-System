@@ -23,6 +23,11 @@ $results = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
+    // Large-file safeguards and the progress bar (includes/import_progress.php).
+    if ($why = import_begin($pdo, 'indigent_applications', $_FILES['import_file'] ?? null)) {
+        flash('error', $why);
+        redirect('/indigent/import.php');
+    }
 
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     $periodStart = parse_import_date($_POST['period_start'] ?? '');
@@ -41,7 +46,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $rowDetails = [];
     $userId = current_user()['id'];
 
+    $tickTotal = count($dataRows);
     foreach ($dataRows as $rowNum => $row) {
+        import_tick($rowNum + 1, $tickTotal);
         $lineLabel = 'Row ' . ($rowNum + 2); // +2: 1-based, plus the header row
         if (count(array_filter($row, fn($v) => trim((string)$v) !== '')) === 0) {
             continue; // skip fully blank rows — not counted either way
@@ -222,8 +229,9 @@ include __DIR__ . '/../includes/header.php';
         <strong>PDF is not a supported import source</strong> — it isn't a structured data format, so there's nothing
         reliable to extract rows from. PDF here is export/print only.
     </p>
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
+        <?= import_form_extras('indigent_applications') ?>
         <div class="form-grid">
             <div class="field full">
                 <label for="import_file">CSV or Excel (.xlsx) file</label>

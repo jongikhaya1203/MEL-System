@@ -18,6 +18,11 @@ $results = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
+    // Large-file safeguards and the progress bar (includes/import_progress.php).
+    if ($why = import_begin($pdo, 'sites', $_FILES['import_file'] ?? null)) {
+        flash('error', $why);
+        redirect('/sites/import.php');
+    }
 
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     $periodStart = parse_import_date($_POST['period_start'] ?? '');
@@ -38,7 +43,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $rowDetails = [];
     $userId = current_user()['id'];
 
+    $tickTotal = count($dataRows);
     foreach ($dataRows as $rowNum => $row) {
+        import_tick($rowNum + 1, $tickTotal);
         $lineLabel = 'Row ' . ($rowNum + 2);
         if (count(array_filter($row, fn($v) => trim((string)$v) !== '')) === 0) {
             continue;
@@ -181,8 +188,9 @@ include __DIR__ . '/../includes/header.php';
         never bulk import. Updating an existing row (by Site Code, or Site Name + Project) only changes the core
         capture fields; status and approval history are never touched by import.
     </p>
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
+        <?= import_form_extras('sites') ?>
         <div class="form-grid">
             <div class="field full">
                 <label for="import_file">CSV or Excel (.xlsx) file</label>

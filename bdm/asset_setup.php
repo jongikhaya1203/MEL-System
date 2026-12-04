@@ -1,6 +1,6 @@
 <?php
 /**
- * BDM > Asset Capture > Setup (super admin only) — maintains the hierarchies asset
+ * BDM > Stock on Hand > Setup (super admin only) — maintains the hierarchies asset
  * capture uses: asset types (a tree: e.g. Set-Top Boxes › DTT Set-Top Box), the
  * product catalogue (each product belongs to a type), and named sites / depots under a
  * province › district › municipality. Items in use are deactivated rather than deleted,
@@ -114,7 +114,7 @@ include __DIR__ . '/../includes/header.php';
         <h1>Asset setup</h1>
         <p class="subtitle">Super admin &mdash; the asset type hierarchy, product catalogue and sites used when capturing BDM assets</p>
     </div>
-    <div class="actions-row" style="margin:0;"><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Asset register</a></div>
+    <div class="actions-row" style="margin:0;"><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Stock on Hand</a></div>
 </div>
 
 <div class="actions-row">

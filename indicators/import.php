@@ -91,6 +91,11 @@ $results = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
+    // Large-file safeguards and the progress bar (includes/import_progress.php).
+    if ($why = import_begin($pdo, 'indicators', $_FILES['import_file'] ?? null)) {
+        flash('error', $why);
+        redirect('/indicators/import.php');
+    }
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     $defaultProjectId = (int)($_POST['default_project_id'] ?? 0);
     $defaultOwnerId = (int)($_POST['default_owner_id'] ?? 0);
@@ -139,7 +144,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $userId = (int)current_user()['id'];
     $seen = [];
 
+    $tickTotal = count($allRows);
     foreach ($allRows as $idx => $row) {
+        import_tick($idx + 1, $tickTotal);
         $line = 'Row ' . ($idx + 2);
         if (count(array_filter($row, fn($v) => trim((string)$v) !== '')) === 0) {
             continue;
@@ -360,8 +367,9 @@ include __DIR__ . '/../includes/header.php';
     </ul>
     <p><a href="?template=1">Download the CSV template</a></p>
 
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
+        <?= import_form_extras('indicators') ?>
         <div class="form-grid">
             <div class="field full">
                 <label for="import_file">CSV or Excel file (.csv, .xlsx, or an exported .xls)</label>

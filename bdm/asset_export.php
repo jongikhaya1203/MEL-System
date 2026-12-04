@@ -1,6 +1,6 @@
 <?php
 /**
- * BDM > Asset Capture — export the asset register (same filters as bdm/assets.php)
+ * BDM > Stock on Hand — export the asset register (same filters as bdm/assets.php)
  * as CSV or Excel. Streamed row by row, so large registers export without running
  * out of memory. The CSV columns are exactly what bdm/asset_import.php reads back.
  */

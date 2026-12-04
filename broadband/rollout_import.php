@@ -123,6 +123,11 @@ $projects = $pdo->query("SELECT id, project_name FROM projects WHERE programme =
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
+    // Large-file safeguards and the progress bar (includes/import_progress.php).
+    if ($why = import_begin($pdo, 'broadband_rollout', $_FILES['import_file'] ?? null)) {
+        flash('error', $why);
+        redirect('/broadband/rollout_import.php');
+    }
     // Import area: identifies the province / district / municipality the file covers. Rows without their own
     // municipality are placed there; rows whose municipality lies outside it are not imported.
     $area = rollout_import_area(trim((string)($_POST['province'] ?? '')), trim((string)($_POST['district_municipality'] ?? '')),
@@ -158,6 +163,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // An Excel workbook may hold one list per sheet (e.g. a sheet per district): every sheet is imported.
     if (strtolower(pathinfo((string)($file['name'] ?? ''), PATHINFO_EXTENSION)) === 'xlsx' && ($file['error'] ?? 1) === UPLOAD_ERR_OK) {
         try {
+            import_progress(import_progress_token(), 'Reading the file', null, null, true);
             $sheets = parse_xlsx_all_sheets($file['tmp_name']);
         } catch (Throwable $e) {
             $sheets = null;
@@ -185,6 +191,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $unmapped = [];
     $sheetSummary = [];
     $multiSheet = count($sheets) > 1;
+    $tickTotal = array_sum(array_map('count', $sheets)); // rows across every sheet, for the progress bar
+    $tickDone = 0;
 
   foreach ($sheets as $sheetName => $allRows) {
     $prefix = $multiSheet ? "Sheet \"$sheetName\" " : '';
@@ -218,6 +226,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $sectionMuni = null; // set by a section heading row, applies to the rows under it
 
     foreach ($allRows as $idx => $row) {
+        import_tick(++$tickDone, $tickTotal);
         $line = $prefix . 'Row ' . ($idx + 2);
         if (count(array_filter($row, fn($val) => trim((string)$val) !== '')) === 0) {
             continue;
@@ -492,8 +501,9 @@ include __DIR__ . '/../includes/header.php';
     </ul>
     <p><a href="?template=1">Download the CSV template</a></p>
 
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
+        <?= import_form_extras('broadband_rollout') ?>
         <div class="form-grid">
             <div class="field full">
                 <label for="import_file">CSV or Excel (.xlsx) file</label>

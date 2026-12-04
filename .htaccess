@@ -5,6 +5,34 @@
 # Never show a directory listing if a folder has no index.php.
 Options -Indexes
 
+# PHP errors are logged, never printed into pages. config/config.php sets this at
+# runtime too, but warnings raised before the script starts (e.g. an upload larger
+# than post_max_size) need it here. Apache + mod_php only (as in XAMPP).
+<IfModule php_module>
+    php_flag display_errors off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag display_errors off
+</IfModule>
+
+# Import pages take large Excel/CSV files (hundreds of thousands of rows, 40 MB and
+# more): bigger upload and memory limits for these pages only. The rest of the site
+# keeps php.ini's limits. Apache + mod_php only; with PHP-FPM set them in php.ini.
+<FilesMatch "^(import|rollout_import|asset_import|progress_import|issued|procurement|approvals)\.php$">
+    <IfModule php_module>
+        php_value upload_max_filesize 512M
+        php_value post_max_size 520M
+        php_value max_input_time 900
+        php_value memory_limit 1024M
+    </IfModule>
+    <IfModule mod_php7.c>
+        php_value upload_max_filesize 512M
+        php_value post_max_size 520M
+        php_value max_input_time 900
+        php_value memory_limit 1024M
+    </IfModule>
+</FilesMatch>
+
 <IfModule mod_headers.c>
     Header always set X-Content-Type-Options "nosniff"
     Header always set X-Frame-Options "DENY"

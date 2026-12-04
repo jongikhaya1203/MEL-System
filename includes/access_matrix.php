@@ -82,7 +82,7 @@ function module_access_definitions(): array
             'Endorse / reject a deliverable' => ['roles' => ['all'], 'note' => 'only users assigned as a signatory of the governance body at the current step of its route'],
             'Configure governance bodies, signatories and approval workflows' => ['roles' => ['super_admin']],
         ]],
-        'BDM Asset Capture (asset register & stock on hand)' => ['key' => 'bdm_assets', 'href' => '/bdm/assets.php',
+        'BDM Stock on Hand (stock capture & register)' => ['key' => 'bdm_assets', 'href' => '/bdm/assets.php',
             'match' => ['exact' => ['/bdm/assets.php', '/bdm/asset_form.php', '/bdm/asset_import.php', '/bdm/asset_export.php', '/bdm/asset_setup.php', '/bdm/asset_audit.php', '/bdm/asset_audits.php']], 'levels' => [
             'View register / stock on hand / audit history, export CSV & Excel' => ['roles' => ['all']],
             'Capture / edit assets (serial scan, GPS)' => ['roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer', 'planner']],
@@ -92,6 +92,25 @@ function module_access_definitions(): array
         ]],
         'BDM AI Reporting (beneficiaries, exceptions, demographics)' => ['key' => 'bdm_ai_reporting', 'href' => '/bdm/ai_reporting.php', 'match' => ['exact' => ['/bdm/ai_reporting.php']], 'levels' => [
             'View dashboard / export exception, cleansing and demographics data' => ['roles' => ['admin', 'manager']],
+        ]],
+        'BDM Progress Report (phases 1-4, installations, duplicate checks)' => ['key' => 'bdm_progress', 'href' => '/bdm/progress.php', 'match' => ['exact' => ['/bdm/progress.php', '/bdm/progress_import.php']], 'levels' => [
+            'View dashboard / duplicate checks, export CSV' => ['roles' => ['admin', 'manager']],
+            'Import beneficiary installations for a phase' => ['roles' => ['admin', 'manager']],
+        ]],
+        'BDM Approvals (installation files, duplicate and exception checks)' => ['key' => 'bdm_approvals', 'href' => '/bdm/approvals.php', 'match' => ['exact' => ['/bdm/approvals.php', '/bdm/approval_batch.php']], 'levels' => [
+            'Import a USAASA or Sentech installation file, check it, update the baseline' => ['roles' => ['admin', 'manager']],
+            'Approve or reject flagged rows' => ['roles' => ['admin', 'manager']],
+        ]],
+        'BDM Procurement (STB serials per phase, duplicate and exception checks)' => ['key' => 'bdm_procurement', 'href' => '/bdm/procurement.php', 'match' => ['exact' => ['/bdm/procurement.php', '/bdm/procurement_batch.php']], 'levels' => [
+            'Import a procurement file for a phase, check it, update the baseline' => ['roles' => ['admin', 'manager']],
+            'Approve or reject flagged rows' => ['roles' => ['admin', 'manager']],
+        ]],
+        'BDM Issued Stock (STBs and dishes issued per phase, duplicate and exception checks)' => ['key' => 'bdm_issued', 'href' => '/bdm/issued.php', 'match' => ['exact' => ['/bdm/issued.php', '/bdm/issued_batch.php']], 'levels' => [
+            'Import an issued-stock file for a phase, check it, update the baseline' => ['roles' => ['admin', 'manager']],
+            'Approve or reject flagged rows' => ['roles' => ['admin', 'manager']],
+        ]],
+        'BDM Reconciliation (procured → issued → installed)' => ['key' => 'bdm_reconciliation', 'href' => '/bdm/reconciliation.php', 'match' => ['exact' => ['/bdm/reconciliation.php']], 'levels' => [
+            'View reconciliation, look up serials, export CSV' => ['roles' => ['admin', 'manager']],
         ]],
         'BDM Delete Imported Data (registry, CSV and asset imports)' => ['key' => 'bdm_import_purge', 'href' => '/bdm/imported_data.php', 'match' => ['exact' => ['/bdm/imported_data.php']], 'levels' => [
             'Permanently delete chosen imports, or all imported BDM data' => ['roles' => ['super_admin']],

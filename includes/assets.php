@@ -1,6 +1,6 @@
 <?php
 /**
- * BDM > Asset Capture — shared helpers for the asset register (bdm/assets.php),
+ * BDM > Stock on Hand — shared helpers for the asset register (bdm/assets.php),
  * capture form (bdm/asset_form.php), setup (bdm/asset_setup.php), import and export.
  *
  * Locations always come from the SA municipal reference list (province > district >

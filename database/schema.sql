@@ -833,7 +833,7 @@ CREATE TABLE IF NOT EXISTS allocation_deadline_revisions (
 CREATE TABLE IF NOT EXISTS import_log (
     id              INT AUTO_INCREMENT PRIMARY KEY,
     module          VARCHAR(50) NOT NULL,
-    mode            ENUM('reject_duplicates','update') NOT NULL,
+    mode            ENUM('reject_duplicates','update','add','replace','check') NOT NULL,
     file_name       VARCHAR(255) NOT NULL,
     period_start    DATE NULL,
     period_end      DATE NULL,
@@ -1602,6 +1602,328 @@ ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_import_ba
 ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_import_log (import_log_id);
 ALTER TABLE assets ADD COLUMN IF NOT EXISTS import_log_id INT NULL;
 ALTER TABLE assets ADD INDEX IF NOT EXISTS idx_assets_import_log (import_log_id);
+
+-- ---------------------------------------------------------------------------
+-- BDM Progress Report (bdm/progress.php): beneficiary installations imported
+-- per phase (1-4). The *_key columns hold normalised values for the duplicate
+-- checks (serial number, beneficiary name, address, invoice; ID numbers use
+-- id_number) and are NULL when blank, so blanks never count as duplicates.
+-- application_id links to the beneficiary application with the same ID number
+-- or reference. import_log_id lets a super admin delete an import later.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bdm_installations (
+    id                   INT AUTO_INCREMENT PRIMARY KEY,
+    phase                TINYINT      NOT NULL,
+    reference_number     VARCHAR(50)  NULL,
+    first_name           VARCHAR(100) NULL,
+    surname              VARCHAR(100) NULL,
+    full_name            VARCHAR(200) NOT NULL DEFAULT '',
+    id_number            VARCHAR(20)  NULL,
+    contact_number       VARCHAR(30)  NULL,
+    address              VARCHAR(400) NULL,
+    province             VARCHAR(50)  NULL,
+    district             VARCHAR(150) NULL,
+    local_municipality   VARCHAR(150) NULL,
+    town                 VARCHAR(150) NULL,
+    serial_number        VARCHAR(80)  NULL,
+    dish_serial          VARCHAR(80)  NULL,
+    box_type             VARCHAR(80)  NULL,
+    installer_name       VARCHAR(150) NULL,
+    installation_company VARCHAR(150) NULL,
+    task_id              VARCHAR(80)  NULL,
+    installed_on         DATE         NULL,
+    status               VARCHAR(50)  NULL,
+    invoice_number       VARCHAR(80)  NULL,
+    invoice_amount       DECIMAL(12,2) NULL,
+    invoice_date         DATE         NULL,
+    serial_key           VARCHAR(80)  NULL,
+    name_key             VARCHAR(190) NULL,
+    address_key          VARCHAR(190) NULL,
+    invoice_key          VARCHAR(80)  NULL,
+    application_id       INT          NULL,
+    source_row           INT          NULL,
+    import_log_id        INT          NULL,
+    imported_by          INT          NULL,
+    imported_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    KEY idx_bdm_inst_phase (phase),
+    KEY idx_bdm_inst_serial (serial_key),
+    KEY idx_bdm_inst_id (id_number),
+    KEY idx_bdm_inst_name (name_key),
+    KEY idx_bdm_inst_address (address_key),
+    KEY idx_bdm_inst_invoice (invoice_key),
+    KEY idx_bdm_inst_import (import_log_id),
+    KEY idx_bdm_inst_reference (reference_number),
+    KEY idx_bdm_inst_installed (installed_on)
+) ENGINE=InnoDB;
+-- Installation imports either add rows or replace a phase's rows.
+ALTER TABLE import_log MODIFY COLUMN mode ENUM('reject_duplicates','update','add','replace','check') NOT NULL;
+-- The province / district / local municipality an installation import was limited to (NULL = each row's own).
+ALTER TABLE import_log ADD COLUMN IF NOT EXISTS area_province VARCHAR(50)  NULL;
+ALTER TABLE import_log ADD COLUMN IF NOT EXISTS area_district VARCHAR(150) NULL;
+ALTER TABLE import_log ADD COLUMN IF NOT EXISTS area_local    VARCHAR(150) NULL;
+-- SHA-1 of the imported file (import kit, includes/import_progress.php), so importing the very same file
+-- twice by mistake is caught on every import page.
+ALTER TABLE import_log ADD COLUMN IF NOT EXISTS file_hash CHAR(40) NULL;
+ALTER TABLE import_log ADD INDEX IF NOT EXISTS idx_import_log_hash (module, file_hash);
+
+-- ---------------------------------------------------------------------------
+-- BDM Approvals (bdm/approvals.php): USAASA / Sentech installation files are
+-- imported for a province, every row is checked (mandatory fields, ID number,
+-- dates, contact number) and flagged for duplicates within the file and
+-- against the baseline (bdm_installations). Clean rows can update the
+-- baseline; flagged rows wait for a manager to approve or reject them.
+-- dup_file / dup_base are bitmasks: 1 STB serial, 2 smart card, 4 LNB serial,
+-- 8 antenna/dish serial, 16 ID number.
+-- ---------------------------------------------------------------------------
+ALTER TABLE import_log MODIFY COLUMN mode ENUM('reject_duplicates','update','add','replace','check') NOT NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS agency            VARCHAR(20)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS initials          VARCHAR(20)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS task_name         VARCHAR(150) NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS task_type         VARCHAR(80)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS smart_card_number VARCHAR(80)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS lnb_serial        VARCHAR(80)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS closed_on         DATE         NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS smartcard_key     VARCHAR(80)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS lnb_key           VARCHAR(80)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS dish_key          VARCHAR(80)  NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS approval_row_id   INT          NULL;
+ALTER TABLE bdm_installations ADD INDEX IF NOT EXISTS idx_bdm_inst_smartcard (smartcard_key);
+ALTER TABLE bdm_installations ADD INDEX IF NOT EXISTS idx_bdm_inst_lnb (lnb_key);
+ALTER TABLE bdm_installations ADD INDEX IF NOT EXISTS idx_bdm_inst_dish (dish_key);
+ALTER TABLE bdm_installations ADD INDEX IF NOT EXISTS idx_bdm_inst_approval (approval_row_id);
+ALTER TABLE bdm_installations ADD INDEX IF NOT EXISTS idx_bdm_inst_agency (agency);
+
+CREATE TABLE IF NOT EXISTS bdm_approval_batches (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    import_log_id   INT          NULL,
+    file_name       VARCHAR(255) NOT NULL,
+    province        VARCHAR(50)  NOT NULL,
+    agency          VARCHAR(20)  NOT NULL,
+    mode            ENUM('check','baseline') NOT NULL,
+    total_rows      INT NOT NULL DEFAULT 0,
+    imported_by     INT          NULL,
+    imported_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_bdm_appr_batch_log (import_log_id),
+    KEY idx_bdm_appr_batch_area (province, agency)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bdm_approval_rows (
+    id                 INT AUTO_INCREMENT PRIMARY KEY,
+    batch_id           INT          NOT NULL,
+    source_row         INT          NOT NULL,
+    phase              TINYINT      NULL,
+    phase_raw          VARCHAR(40)  NULL,
+    installer_name     VARCHAR(150) NULL,
+    state              VARCHAR(50)  NULL,
+    task_name          VARCHAR(150) NULL,
+    task_type          VARCHAR(80)  NULL,
+    id_number          VARCHAR(20)  NULL,
+    initials           VARCHAR(20)  NULL,
+    beneficiary_name   VARCHAR(200) NULL,
+    contact_number     VARCHAR(30)  NULL,
+    address            VARCHAR(400) NULL,
+    smart_card_number  VARCHAR(80)  NULL,
+    lnb_serial         VARCHAR(80)  NULL,
+    stb_serial         VARCHAR(80)  NULL,
+    dish_serial        VARCHAR(80)  NULL,
+    completed_raw      VARCHAR(40)  NULL,
+    completed_on       DATE         NULL,
+    closed_raw         VARCHAR(40)  NULL,
+    closed_on          DATE         NULL,
+    stb_key            VARCHAR(80)  NULL,
+    smartcard_key      VARCHAR(80)  NULL,
+    lnb_key            VARCHAR(80)  NULL,
+    dish_key           VARCHAR(80)  NULL,
+    id_key             VARCHAR(20)  NULL,
+    name_key           VARCHAR(190) NULL,
+    address_key        VARCHAR(190) NULL,
+    exceptions         TEXT         NULL,
+    exception_count    TINYINT      NOT NULL DEFAULT 0,
+    dup_file           TINYINT      NOT NULL DEFAULT 0,
+    dup_base           TINYINT      NOT NULL DEFAULT 0,
+    decision           ENUM('pending','added','approved','rejected') NOT NULL DEFAULT 'pending',
+    decision_note      VARCHAR(255) NULL,
+    decided_by         INT          NULL,
+    decided_at         DATETIME     NULL,
+    KEY idx_bdm_appr_row_batch (batch_id, decision),
+    KEY idx_bdm_appr_row_stb (stb_key),
+    KEY idx_bdm_appr_row_smartcard (smartcard_key),
+    KEY idx_bdm_appr_row_lnb (lnb_key),
+    KEY idx_bdm_appr_row_dish (dish_key),
+    KEY idx_bdm_appr_row_id (id_key),
+    CONSTRAINT fk_bdm_appr_row_batch FOREIGN KEY (batch_id) REFERENCES bdm_approval_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
+-- BDM Procurement (bdm/procurement.php): set-top boxes procured per phase.
+-- Files (stb_serial_number, source_file, source_path, supplier) are staged in
+-- bdm_procurement_rows and checked for exceptions and for duplicate STB
+-- serials within the file (dup_file) and in the procurement baseline,
+-- bdm_procurement (dup_base). Clean rows can update the baseline; flagged
+-- rows wait for a manager to approve or reject them.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bdm_procurement (
+    id                 INT AUTO_INCREMENT PRIMARY KEY,
+    phase              TINYINT      NOT NULL,
+    stb_serial         VARCHAR(80)  NOT NULL,
+    stb_key            VARCHAR(80)  NULL,
+    supplier           VARCHAR(150) NULL,
+    source_file        VARCHAR(255) NULL,
+    source_path        VARCHAR(500) NULL,
+    import_log_id      INT          NULL,
+    procurement_row_id INT          NULL,
+    imported_by        INT          NULL,
+    imported_at        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_bdm_proc_phase (phase),
+    KEY idx_bdm_proc_key (stb_key),
+    KEY idx_bdm_proc_supplier (supplier),
+    KEY idx_bdm_proc_import (import_log_id),
+    KEY idx_bdm_proc_row (procurement_row_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bdm_procurement_batches (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    import_log_id   INT          NULL,
+    file_name       VARCHAR(255) NOT NULL,
+    phase           TINYINT      NOT NULL,
+    mode            ENUM('check','baseline') NOT NULL,
+    total_rows      INT NOT NULL DEFAULT 0,
+    imported_by     INT          NULL,
+    imported_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_bdm_proc_batch_log (import_log_id),
+    KEY idx_bdm_proc_batch_phase (phase)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bdm_procurement_rows (
+    id                 INT AUTO_INCREMENT PRIMARY KEY,
+    batch_id           INT          NOT NULL,
+    source_row         INT          NOT NULL,
+    stb_serial         VARCHAR(80)  NULL,
+    stb_key            VARCHAR(80)  NULL,
+    supplier           VARCHAR(150) NULL,
+    source_file        VARCHAR(255) NULL,
+    source_path        VARCHAR(500) NULL,
+    exceptions         TEXT         NULL,
+    exception_count    TINYINT      NOT NULL DEFAULT 0,
+    dup_file           TINYINT      NOT NULL DEFAULT 0,
+    dup_base           TINYINT      NOT NULL DEFAULT 0,
+    decision           ENUM('pending','added','approved','rejected') NOT NULL DEFAULT 'pending',
+    decision_note      VARCHAR(255) NULL,
+    decided_by         INT          NULL,
+    decided_at         DATETIME     NULL,
+    KEY idx_bdm_proc_rows_batch (batch_id, decision),
+    KEY idx_bdm_proc_rows_key (stb_key),
+    CONSTRAINT fk_bdm_proc_row_batch FOREIGN KEY (batch_id) REFERENCES bdm_procurement_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+-- Who procured the stock: USAASA, SAPO or Sentech (chosen when importing).
+ALTER TABLE bdm_procurement         ADD COLUMN IF NOT EXISTS source_org VARCHAR(20) NULL;
+ALTER TABLE bdm_procurement         ADD INDEX IF NOT EXISTS idx_bdm_proc_source (source_org);
+ALTER TABLE bdm_procurement_batches ADD COLUMN IF NOT EXISTS source_org VARCHAR(20) NULL;
+
+-- ---------------------------------------------------------------------------
+-- BDM Issued Stock (bdm/issued.php): set-top boxes and dishes issued per phase.
+-- Files are staged in bdm_issued_rows and checked for exceptions and for
+-- duplicates within the file (dup_file) and in the issued-stock baseline,
+-- bdm_issued (dup_base). Bitmasks: 1 STB serial, 2 antenna/dish serial,
+-- 4 ID number. Clean rows can update the baseline; flagged rows wait for a
+-- manager to approve or reject them.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bdm_issued (
+    id                  INT AUTO_INCREMENT PRIMARY KEY,
+    phase               TINYINT      NOT NULL,
+    distribution_number VARCHAR(80)  NULL,
+    issue_date          DATE         NULL,
+    id_number           VARCHAR(20)  NULL,
+    installer_name      VARCHAR(150) NULL,
+    stb_serial          VARCHAR(80)  NULL,
+    dish_serial         VARCHAR(80)  NULL,
+    box_type            VARCHAR(80)  NULL,
+    source_file         VARCHAR(255) NULL,
+    stb_supplier        VARCHAR(150) NULL,
+    antenna_supplier    VARCHAR(150) NULL,
+    stb_key             VARCHAR(80)  NULL,
+    dish_key            VARCHAR(80)  NULL,
+    id_key              VARCHAR(20)  NULL,
+    import_log_id       INT          NULL,
+    issued_row_id       INT          NULL,
+    imported_by         INT          NULL,
+    imported_at         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_bdm_iss_phase (phase),
+    KEY idx_bdm_iss_stb (stb_key),
+    KEY idx_bdm_iss_dish (dish_key),
+    KEY idx_bdm_iss_id (id_key),
+    KEY idx_bdm_iss_import (import_log_id),
+    KEY idx_bdm_iss_row (issued_row_id),
+    KEY idx_bdm_iss_date (issue_date)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bdm_issued_batches (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    import_log_id   INT          NULL,
+    file_name       VARCHAR(255) NOT NULL,
+    phase           TINYINT      NOT NULL,
+    mode            ENUM('check','baseline') NOT NULL,
+    total_rows      INT NOT NULL DEFAULT 0,
+    imported_by     INT          NULL,
+    imported_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_bdm_iss_batch_log (import_log_id),
+    KEY idx_bdm_iss_batch_phase (phase)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bdm_issued_rows (
+    id                  INT AUTO_INCREMENT PRIMARY KEY,
+    batch_id            INT          NOT NULL,
+    source_row          INT          NOT NULL,
+    distribution_number VARCHAR(80)  NULL,
+    issue_raw           VARCHAR(40)  NULL,
+    issue_date          DATE         NULL,
+    id_number           VARCHAR(20)  NULL,
+    installer_name      VARCHAR(150) NULL,
+    stb_serial          VARCHAR(80)  NULL,
+    dish_serial         VARCHAR(80)  NULL,
+    box_type            VARCHAR(80)  NULL,
+    source_file         VARCHAR(255) NULL,
+    stb_supplier        VARCHAR(150) NULL,
+    antenna_supplier    VARCHAR(150) NULL,
+    stb_key             VARCHAR(80)  NULL,
+    dish_key            VARCHAR(80)  NULL,
+    id_key              VARCHAR(20)  NULL,
+    exceptions          TEXT         NULL,
+    exception_count     TINYINT      NOT NULL DEFAULT 0,
+    dup_file            TINYINT      NOT NULL DEFAULT 0,
+    dup_base            TINYINT      NOT NULL DEFAULT 0,
+    decision            ENUM('pending','added','approved','rejected') NOT NULL DEFAULT 'pending',
+    decision_note       VARCHAR(255) NULL,
+    decided_by          INT          NULL,
+    decided_at          DATETIME     NULL,
+    KEY idx_bdm_iss_rows_batch (batch_id, decision),
+    KEY idx_bdm_iss_rows_stb (stb_key),
+    KEY idx_bdm_iss_rows_dish (dish_key),
+    KEY idx_bdm_iss_rows_id (id_key),
+    CONSTRAINT fk_bdm_iss_row_batch FOREIGN KEY (batch_id) REFERENCES bdm_issued_batches(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+-- Issued stock is imported either as "not installed" or "installed". A row of an
+-- installed file whose STB is in the baseline as not installed moves that record
+-- to installed (promotes_id) instead of counting as a duplicate; installed_log_id
+-- is the import that did so, so deleting that import moves it back.
+ALTER TABLE bdm_issued         ADD COLUMN IF NOT EXISTS install_status ENUM('not_installed','installed') NOT NULL DEFAULT 'not_installed';
+ALTER TABLE bdm_issued         ADD COLUMN IF NOT EXISTS installed_log_id INT NULL;
+ALTER TABLE bdm_issued         ADD COLUMN IF NOT EXISTS installed_at DATETIME NULL;
+ALTER TABLE bdm_issued         ADD INDEX IF NOT EXISTS idx_bdm_iss_status (install_status);
+ALTER TABLE bdm_issued         ADD INDEX IF NOT EXISTS idx_bdm_iss_installed_log (installed_log_id);
+ALTER TABLE bdm_issued_batches ADD COLUMN IF NOT EXISTS install_status ENUM('not_installed','installed') NOT NULL DEFAULT 'not_installed';
+ALTER TABLE bdm_issued_rows    ADD COLUMN IF NOT EXISTS promotes_id INT NULL;
+-- Where issued stock comes from: SAPO or Sentech (chosen when importing).
+ALTER TABLE bdm_issued         ADD COLUMN IF NOT EXISTS source_org VARCHAR(20) NULL;
+ALTER TABLE bdm_issued         ADD INDEX IF NOT EXISTS idx_bdm_iss_source (source_org);
+ALTER TABLE bdm_issued_batches ADD COLUMN IF NOT EXISTS source_org VARCHAR(20) NULL;
+-- SHA-1 of the uploaded file, so the same file isn't imported twice by mistake.
+ALTER TABLE bdm_issued_batches ADD COLUMN IF NOT EXISTS file_hash CHAR(40) NULL;
+ALTER TABLE bdm_issued_batches ADD INDEX IF NOT EXISTS idx_bdm_iss_batch_hash (file_hash);
+-- The file's totals (bdm_iss_stats() as JSON), kept current after the import and each decision,
+-- so the list of files doesn't recount hundreds of thousands of rows on every page load.
+ALTER TABLE bdm_issued_batches ADD COLUMN IF NOT EXISTS summary TEXT NULL;
 
 -- ---------------------------------------------------------------------------
 -- Seed data

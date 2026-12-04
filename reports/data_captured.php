@@ -11,6 +11,12 @@ $MODULE_LABELS = [
     'installer_allocations' => 'Planning & Dispatch',
     'broadband_rollout' => 'Broadband — New Sites Awaiting Rollout',
     'indicators' => 'Results Framework (Indicators)',
+    'indigent_registry' => 'Beneficiary Applications (registry format)',
+    'bdm_assets' => 'BDM Stock on Hand',
+    'bdm_installations' => 'BDM Progress Report — Installations',
+    'bdm_approvals' => 'BDM Approvals — Installation files',
+    'bdm_procurement' => 'BDM Procurement — STB serials',
+    'bdm_issued' => 'BDM Issued Stock',
 ];
 
 // --- Import activity -------------------------------------------------------
@@ -164,7 +170,7 @@ include __DIR__ . '/../includes/header.php';
         <?php foreach ($importRuns as $r): ?>
             <tr>
                 <td><?= e($MODULE_LABELS[$r['module']] ?? $r['module']) ?></td>
-                <td><?= $r['mode'] === 'update' ? 'Update existing' : 'Reject duplicates' ?></td>
+                <td><?= ['update' => 'Update existing', 'add' => 'Add rows', 'replace' => 'Replace phase', 'check' => 'Check only'][$r['mode']] ?? 'Reject duplicates' ?></td>
                 <td><?= e($r['file_name']) ?></td>
                 <td>
                     <?= $r['period_start'] || $r['period_end']

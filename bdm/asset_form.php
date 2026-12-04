@@ -1,6 +1,6 @@
 <?php
 /**
- * BDM > Asset Capture — capture a new asset or edit one. Product comes from the
+ * BDM > Stock on Hand > Capture stock — capture a new asset or edit one. Product comes from the
  * catalogue (filtered by asset type); serial number is typed or scanned with the
  * phone camera; location is province > district > municipality from the municipal
  * reference list, with an optional site and GPS. "Save & capture another" keeps the
@@ -72,15 +72,15 @@ foreach ($products as $p) {
     }
 }
 
-$pageTitle = $editing ? 'Edit asset ' . $editing['asset_tag'] : 'Capture asset';
+$pageTitle = $editing ? 'Edit asset ' . $editing['asset_tag'] : 'Capture stock';
 include __DIR__ . '/../includes/header.php';
 ?>
 <div class="page-header">
     <div>
-        <h1><?= $editing ? 'Edit asset ' . e($editing['asset_tag']) : 'Capture asset' ?></h1>
-        <p class="subtitle">BDM asset register &mdash; captured assets are added to stock on hand</p>
+        <h1><?= $editing ? 'Edit asset ' . e($editing['asset_tag']) : 'Capture stock' ?></h1>
+        <p class="subtitle">Captured stock is added to stock on hand</p>
     </div>
-    <div class="actions-row" style="margin:0;"><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Asset register</a></div>
+    <div class="actions-row" style="margin:0;"><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Stock on Hand</a></div>
 </div>
 
 <?php if ($errors): ?>

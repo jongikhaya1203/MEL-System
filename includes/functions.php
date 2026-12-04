@@ -8,6 +8,8 @@ require_once __DIR__ . '/digital.php';
 require_once __DIR__ . '/secrets.php';
 require_once __DIR__ . '/mailer.php';
 require_once __DIR__ . '/directory.php';
+require_once __DIR__ . '/csrf.php';            // upload_limit_bytes(), used by the import kit
+require_once __DIR__ . '/import_progress.php'; // the import kit (progress bar, large-file safeguards)
 
 function redirect(string $path): void
 {
@@ -17,6 +19,10 @@ function redirect(string $path): void
 
 function flash(string $type, string $message): void
 {
+    // Long imports release the session while they run (import_begin()); reopen it so the message is saved.
+    if (session_status() !== PHP_SESSION_ACTIVE && !headers_sent()) {
+        session_start();
+    }
     $_SESSION['flash'][] = ['type' => $type, 'message' => $message];
 }
 
@@ -1173,60 +1179,107 @@ function parse_xlsx_all_sheets(string $path): array
 
 function parse_xlsx_first_sheet(string $path, string $sheetPath = 'xl/worksheets/sheet1.xml'): array
 {
+    // Streamed row by row (xlsx_stream_rows), so a large workbook's XML is never held in memory whole.
+    return iterator_to_array(xlsx_stream_rows($path, $sheetPath), false);
+}
+
+/**
+ * Streams one worksheet of an .xlsx as rows, using XMLReader so only one row
+ * is in memory at a time; shared strings are loaded once (also streamed).
+ * $sheetPath null = the first sheet in workbook order. Cell values come back as
+ * stored: text, numbers, and dates as Excel serial numbers.
+ */
+function xlsx_stream_rows(string $path, ?string $sheetPath = null): \Generator
+{
     $zip = new ZipArchive();
     if ($zip->open($path) !== true) {
         throw new RuntimeException('Could not open the uploaded file as an Excel workbook.');
     }
-
-    $sharedStrings = [];
-    $ssXml = $zip->getFromName('xl/sharedStrings.xml');
-    if ($ssXml !== false) {
-        $ssDoc = new SimpleXMLElement($ssXml);
-        foreach ($ssDoc->si as $si) {
-            if (isset($si->t)) {
-                $sharedStrings[] = (string)$si->t;
-            } else {
-                $text = '';
-                foreach ($si->r as $r) {
-                    $text .= (string)$r->t;
+    if ($sheetPath === null) {
+        $sheetPath = 'xl/worksheets/sheet1.xml';
+        $workbook = $zip->getFromName('xl/workbook.xml');
+        $rels = $zip->getFromName('xl/_rels/workbook.xml.rels');
+        if ($workbook !== false && $rels !== false) {
+            $targets = [];
+            foreach ((new SimpleXMLElement($rels))->Relationship as $rel) {
+                $targets[(string)$rel['Id']] = ltrim(preg_replace('#^/?xl/#', '', (string)$rel['Target']), '/');
+            }
+            $first = (new SimpleXMLElement($workbook))->sheets->sheet[0] ?? null;
+            if ($first !== null) {
+                $rid = (string)$first->attributes('http://schemas.openxmlformats.org/officeDocument/2006/relationships')['id'];
+                if (isset($targets[$rid])) {
+                    $sheetPath = 'xl/' . $targets[$rid];
                 }
-                $sharedStrings[] = $text;
             }
         }
     }
-
-    $sheetXml = $zip->getFromName($sheetPath);
+    $hasStrings = $zip->locateName('xl/sharedStrings.xml') !== false;
+    $hasSheet = $zip->locateName($sheetPath) !== false;
     $zip->close();
-    if ($sheetXml === false) {
+    if (!$hasSheet) {
         throw new RuntimeException('Could not find a worksheet in the uploaded file.');
     }
-    $sheetDoc = new SimpleXMLElement($sheetXml);
+    $uri = fn(string $inner) => 'zip://' . str_replace('\\', '/', $path) . '#' . $inner;
 
-    $rows = [];
-    foreach ($sheetDoc->sheetData->row as $rowEl) {
-        $rowData = [];
-        $maxCol = -1;
-        foreach ($rowEl->c as $cEl) {
-            $ref = (string)$cEl['r'];
-            $colIndex = xlsx_col_to_index($ref);
-            $type = (string)$cEl['t'];
-            if ($type === 's') {
-                $value = $sharedStrings[(int)(string)($cEl->v ?? '')] ?? '';
-            } elseif ($type === 'inlineStr') {
-                $value = (string)($cEl->is->t ?? '');
-            } else {
-                $value = (string)($cEl->v ?? '');
+    $strings = [];
+    if ($hasStrings) {
+        $r = new XMLReader();
+        $r->open($uri('xl/sharedStrings.xml'), null, LIBXML_NONET | LIBXML_COMPACT);
+        while ($r->read() && !($r->nodeType === XMLReader::ELEMENT && $r->localName === 'si')) {
+        }
+        // Walk the <si> siblings: one <t>, or rich-text runs <r><t>..</t></r> (phonetic <rPh> text is skipped).
+        while ($r->nodeType === XMLReader::ELEMENT && $r->localName === 'si') {
+            $si = new SimpleXMLElement($r->readOuterXml());
+            $text = isset($si->t) ? (string)$si->t : '';
+            foreach ($si->r as $run) {
+                $text .= (string)$run->t;
             }
-            $rowData[$colIndex] = $value;
-            $maxCol = max($maxCol, $colIndex);
+            $strings[] = $text;
+            if (!$r->next('si')) {
+                break;
+            }
         }
-        $sequential = [];
-        for ($i = 0; $i <= $maxCol; $i++) {
-            $sequential[] = $rowData[$i] ?? '';
-        }
-        $rows[] = $sequential;
+        $r->close();
     }
-    return $rows;
+
+    $r = new XMLReader();
+    $r->open($uri($sheetPath), null, LIBXML_NONET | LIBXML_COMPACT);
+    while ($r->read() && !($r->nodeType === XMLReader::ELEMENT && $r->localName === 'row')) {
+    }
+    // Walk the <row> siblings one at a time.
+    while ($r->nodeType === XMLReader::ELEMENT && $r->localName === 'row') {
+        $row = new SimpleXMLElement($r->readOuterXml());
+        $cells = [];
+        $max = -1;
+        $next = 0;
+        foreach ($row->c as $c) {
+            $ref = (string)$c['r'];
+            $col = $ref !== '' ? xlsx_col_to_index($ref) : $next;
+            $next = $col + 1;
+            $t = (string)$c['t'];
+            if ($t === 's') {
+                $v = $strings[(int)(string)$c->v] ?? '';
+            } elseif ($t === 'inlineStr') {
+                $v = isset($c->is->t) ? (string)$c->is->t : '';
+                foreach ($c->is->r as $run) {
+                    $v .= (string)$run->t;
+                }
+            } else {
+                $v = (string)($c->v ?? '');
+            }
+            $cells[$col] = $v;
+            $max = max($max, $col);
+        }
+        $out = [];
+        for ($i = 0; $i <= $max; $i++) {
+            $out[] = $cells[$i] ?? '';
+        }
+        yield $out;
+        if (!$r->next('row')) {
+            break;
+        }
+    }
+    $r->close();
 }
 
 function yn_to_bool(string $v): int
@@ -1292,16 +1345,19 @@ function read_import_rows(array $file, ?string &$error, bool $keepHeader = false
         return null;
     }
     $extension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+    import_progress(import_progress_token(), 'Reading the file', null, null, true);
     try {
         if ($extension === 'csv') {
+            // No escape character: standard CSV (as Excel writes it) only doubles quotes, and PHP's default
+            // backslash escape would break values ending in "\" such as Windows folder paths.
             $handle = fopen($file['tmp_name'], 'r');
             $rows = [];
-            $header = fgetcsv($handle); // header row, discarded unless the caller maps columns by name
+            $header = fgetcsv($handle, 0, ',', '"', ''); // header row, discarded unless the caller maps columns by name
             if ($keepHeader && $header !== false) {
                 $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string)$header[0]); // Excel's UTF-8 BOM
                 $rows[] = $header;
             }
-            while (($row = fgetcsv($handle)) !== false) {
+            while (($row = fgetcsv($handle, 0, ',', '"', '')) !== false) {
                 $rows[] = $row;
             }
             fclose($handle);
@@ -1371,14 +1427,15 @@ function log_import_run(
     int $created, int $updated, int $duplicates, int $invalid,
     array $rowDetails, int $importedBy
 ): int {
+    // file_hash (SHA-1 of the uploaded file, from import_begin()) lets a repeat of the same file be caught.
     $stmt = $pdo->prepare(
         'INSERT INTO import_log (
-            module, mode, file_name, period_start, period_end, total_rows,
+            module, mode, file_name, file_hash, period_start, period_end, total_rows,
             created_count, updated_count, duplicate_count, invalid_count, details, imported_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     $stmt->execute([
-        $module, $mode, $fileName, $periodStart, $periodEnd, $totalRows,
+        $module, $mode, $fileName, import_file_hash(), $periodStart, $periodEnd, $totalRows,
         $created, $updated, $duplicates, $invalid, json_encode($rowDetails), $importedBy,
     ]);
     return (int)$pdo->lastInsertId();

@@ -1,6 +1,6 @@
 <?php
 /**
- * BDM > Asset Capture — import assets from CSV or Excel (.xlsx). Columns are matched by
+ * BDM > Stock on Hand — import assets from CSV or Excel (.xlsx). Columns are matched by
  * header name and are the same as the export, so an exported file re-imports cleanly.
  * Products are matched by SKU (or exact name); province / district / municipality are
  * matched to the municipal reference list ("Thulamela Local Municipality" = "Thulamela",
@@ -60,7 +60,11 @@ function asset_import_location(string $prov, string $dist, string $local): ?arra
 $results = null;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
-    set_time_limit(0);
+    // Large-file safeguards and the progress bar (includes/import_progress.php).
+    if ($why = import_begin($pdo, 'bdm_assets', $_FILES['import_file'] ?? null)) {
+        flash('error', $why);
+        redirect('/bdm/asset_import.php');
+    }
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     $file = $_FILES['import_file'] ?? [];
     $err = null;
@@ -97,7 +101,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $created = 0; $updated = 0; $dupes = 0; $invalid = 0; $details = [];
     $createdIds = []; // tagged with this run's import_log id, so the import can be deleted later
     $pdo->beginTransaction();
+    $tickTotal = count($rows);
     foreach ($rows as $i => $r) {
+        import_tick($i + 1, $tickTotal);
         $rowNo = $i + 2;
         $get = fn($c) => isset($col[$c]) ? trim((string)($r[$col[$c]] ?? '')) : '';
         if (count(array_filter($r, fn($v) => trim((string)$v) !== '')) === 0) {
@@ -180,9 +186,9 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1>Import assets</h1>
-        <p class="subtitle">Bulk-load the BDM asset register from a CSV or Excel (.xlsx) file</p>
+        <p class="subtitle">Bulk-load BDM stock on hand from a CSV or Excel (.xlsx) file</p>
     </div>
-    <div class="actions-row" style="margin:0;"><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Asset register</a></div>
+    <div class="actions-row" style="margin:0;"><a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/assets.php">Stock on Hand</a></div>
 </div>
 
 <?php if ($results): ?>
@@ -205,7 +211,7 @@ include __DIR__ . '/../includes/header.php';
         </div>
         <?php if (count($results['details']) > 500): ?><p class="hint">Showing the first 500 of <?= number_format(count($results['details'])) ?>.</p><?php endif; ?>
     <?php endif; ?>
-    <a class="btn" href="<?= APP_BASE_URL ?>/bdm/assets.php">View asset register</a>
+    <a class="btn" href="<?= APP_BASE_URL ?>/bdm/assets.php">View stock on hand</a>
 </div>
 <?php endif; ?>
 
@@ -217,10 +223,11 @@ include __DIR__ . '/../includes/header.php';
         <li><strong>Required:</strong> Product SKU (or Product name from the catalogue), Condition (New / Damaged / For repair), Province, District, Municipality, Captured By, Date Captured.</li>
         <li><strong>Optional:</strong> Serial Number, Status (In stock / Issued / Written off &mdash; blank means In stock), Site (must already be set up), Location Detail, Latitude, Longitude, Notes, Asset Tag (to update an existing asset).</li>
         <li>Asset tags are generated for new rows. Location names are matched leniently (e.g. "Thulamela Local Municipality" or "KZN").</li>
-        <li>Files up to 40 MB per upload; split larger files.</li>
+        <li>Files up to <?= number_format(upload_limit_bytes() / 1048576) ?> MB per upload; split larger files.</li>
     </ul>
-    <form method="post" enctype="multipart/form-data">
+    <form method="post" enctype="multipart/form-data"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
+        <?= import_form_extras('bdm_assets') ?>
         <div class="form-grid">
             <div class="field full">
                 <label for="import_file">CSV or Excel (.xlsx) file</label>

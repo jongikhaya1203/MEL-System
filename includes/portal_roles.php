@@ -37,11 +37,17 @@ function portal_roles(): array
         ],
         'bdm_manager' => [
             'label' => 'BDM Manager', 'programme' => 'BDM', 'base' => 'manager',
-            'summary' => 'Views the BDM AI Report, runs asset audits and manages beneficiary applications.',
+            'summary' => 'Views the BDM AI Report and Progress Report, approves installation, procurement and issued-stock files, runs asset audits and manages beneficiary applications.',
             'home' => '/bdm/ai_reporting.php',
-            'allow' => ['/bdm/ai_reporting.php', '/bdm/asset_audit.php', '/bdm/asset_audits.php', 'indigent/'],
+            'allow' => ['/bdm/ai_reporting.php', '/bdm/progress.php', '/bdm/progress_import.php', '/bdm/approvals.php', '/bdm/approval_batch.php',
+                        '/bdm/procurement.php', '/bdm/procurement_batch.php', '/bdm/issued.php', '/bdm/issued_batch.php', '/bdm/reconciliation.php', '/bdm/asset_audit.php', '/bdm/asset_audits.php', 'indigent/'],
             'modules' => [
                 'bdm_ai_reporting' => ['View AI Report, export exception, cleansing and demographics data'],
+                'bdm_progress' => ['View Progress Report and duplicate checks', 'Import beneficiary installations'],
+                'bdm_approvals' => ['Import and check installation files', 'Approve or reject flagged rows'],
+                'bdm_procurement' => ['Import and check procurement files', 'Approve or reject flagged rows'],
+                'bdm_issued' => ['Import and check issued-stock files', 'Approve or reject flagged rows'],
+                'bdm_reconciliation' => ['View reconciliation and export'],
                 'bdm_assets' => ['Asset audit', 'Audit history'],
                 'indigent' => ['View', 'Capture / edit', 'Bulk import, exception report and cleansing'],
             ],
@@ -99,7 +105,8 @@ function portal_path_allowed(string $portalRole, string $relPath): bool
     if (!$def) {
         return true;
     }
-    if (in_array($relPath, ['/change_password.php', '/logout.php', '/login.php'], true)) {
+    // import_progress.php only ever returns the user's own import progress (see includes/import_progress.php).
+    if (in_array($relPath, ['/change_password.php', '/logout.php', '/login.php', '/import_progress.php'], true)) {
         return true;
     }
     $relPath = strtok($relPath, '?');

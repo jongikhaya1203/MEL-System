@@ -36,8 +36,8 @@ if ($action === 'step' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $d = $job['done'];
     if ($finished) {
         unset($_SESSION['bdm_purge']);
-        $summary = sprintf('%d import(s): %s staged row(s), %s application(s), %s asset(s), %s file(s).', $d['imports'],
-            number_format($d['rows']), number_format($d['applications']), number_format($d['assets']), number_format($d['files']));
+        $summary = sprintf('%d import(s): %s staged row(s), %s application(s), %s asset(s), %s installation(s), %s file(s).', $d['imports'],
+            number_format($d['rows']), number_format($d['applications']), number_format($d['assets']), number_format($d['installations'] ?? 0), number_format($d['files']));
         access_audit($pdo, 'bdm_import_purge', null, ($job['all'] ? 'Deleted ALL imported BDM data — ' : 'Deleted imported BDM data — ')
             . $summary . ' Imports: ' . implode('; ', $job['labels']));
         flash('success', 'Imported data deleted. ' . $summary);
@@ -67,8 +67,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === '') {
 
     if (!empty($_SESSION['bdm_purge'])) {
         $error = 'A deletion is already in progress — continue it below first.';
-    } elseif (trim((string)($_POST['confirm'] ?? '')) !== 'DELETE') {
-        $error = 'Type DELETE (in capitals) to confirm.';
+    } elseif (strtoupper(trim((string)($_POST['confirm'] ?? ''))) !== 'DELETE') {
+        $typed = trim((string)($_POST['confirm'] ?? ''));
+        $error = 'Type the word DELETE in the confirmation box' . ($typed !== '' ? ' (it had "' . mb_substr($typed, 0, 40) . '")' : ' — it was empty') . '.';
     } elseif (!$passwordOk) {
         $error = 'Your password was not correct.';
         access_audit($pdo, 'bdm_import_purge_denied', null, 'Wrong password on the imported BDM data deletion page.');
@@ -85,7 +86,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === '') {
 $job = $_SESSION['bdm_purge'] ?? null;
 $runs = $job ? [] : bdm_import_runs($pdo);
 $deletable = array_filter($runs, fn($r) => $r['deletable']);
-$totals = ['staged' => 0, 'applications' => 0, 'assets' => 0];
+$totals = ['staged' => 0, 'applications' => 0, 'assets' => 0, 'installations' => 0];
 foreach ($deletable as $r) {
     foreach ($totals as $k => $v) {
         $totals[$k] += $r[$k];
@@ -130,7 +131,7 @@ include __DIR__ . '/../includes/header.php';
                 if (s.status === 'error') { throw new Error(s.message); }
                 bar.style.width = s.percent + '%';
                 text.textContent = s.percent + '% — deleted ' + fmt(s.done.rows) + ' staged rows, ' + fmt(s.done.applications)
-                    + ' applications, ' + fmt(s.done.assets) + ' assets; ' + s.remaining + ' import(s) still to finish';
+                    + ' applications, ' + fmt(s.done.assets) + ' assets, ' + fmt(s.done.installations || 0) + ' installations; ' + s.remaining + ' import(s) still to finish';
                 step();
             })
             .catch(function (e) { err.textContent = e.message || 'The connection dropped.'; err.style.display = ''; cont.style.display = ''; });
@@ -141,13 +142,11 @@ include __DIR__ . '/../includes/header.php';
 </script>
 <?php else: ?>
 
-<div class="alert alert-error">
-    <strong>This cannot be undone.</strong> Deleting an import removes the applications or assets it created, its staged rows
+<div class="alert alert-warning">
+    <strong>&#9888; Deleting cannot be undone.</strong> Deleting an import removes the applications, assets or installations it created, its staged rows
     (exception report and cleansing queue), its uploaded file and its import log. Records captured by hand are never deleted,
     and neither are records that an import only updated.
 </div>
-<?php if ($error): ?><div class="alert alert-error"><?= e($error) ?></div><?php endif; ?>
-
 <form method="post" id="purgeForm">
     <?= csrf_field() ?>
     <div class="card">
@@ -158,7 +157,7 @@ include __DIR__ . '/../includes/header.php';
         <div class="table-wrap">
         <table>
             <thead><tr><th style="width:30px;"></th><th>Import</th><th>File</th><th>Imported</th><th>Status</th>
-                <th style="text-align:right;">Staged rows</th><th style="text-align:right;">Applications</th><th style="text-align:right;">Assets</th></tr></thead>
+                <th style="text-align:right;">Staged rows</th><th style="text-align:right;">Applications</th><th style="text-align:right;">Assets</th><th style="text-align:right;">Installations</th></tr></thead>
             <tbody>
             <?php foreach ($runs as $r): ?>
                 <tr>
@@ -170,12 +169,13 @@ include __DIR__ . '/../includes/header.php';
                     <td style="text-align:right;"><?= number_format($r['staged']) ?></td>
                     <td style="text-align:right;"><?= number_format($r['applications']) ?></td>
                     <td style="text-align:right;"><?= number_format($r['assets']) ?></td>
+                    <td style="text-align:right;"><?= number_format($r['installations']) ?></td>
                 </tr>
             <?php endforeach; ?>
             </tbody>
             <tfoot><tr><th></th><th colspan="4">All deletable imports (<?= count($deletable) ?>)</th>
                 <th style="text-align:right;"><?= number_format($totals['staged']) ?></th><th style="text-align:right;"><?= number_format($totals['applications']) ?></th>
-                <th style="text-align:right;"><?= number_format($totals['assets']) ?></th></tr></tfoot>
+                <th style="text-align:right;"><?= number_format($totals['assets']) ?></th><th style="text-align:right;"><?= number_format($totals['installations']) ?></th></tr></tfoot>
         </table>
         </div>
         <p class="hint">Staged rows are the rows read from the file; the exact number is counted as they are deleted.</p>
@@ -189,10 +189,14 @@ include __DIR__ . '/../includes/header.php';
             <label style="display:flex; gap:6px; align-items:center;"><input type="radio" name="scope" value="selected" style="width:auto;" <?= ($_POST['scope'] ?? 'selected') !== 'all' ? 'checked' : '' ?>> Delete the imports ticked above</label>
             <label style="display:flex; gap:6px; align-items:center;"><input type="radio" name="scope" value="all" style="width:auto;" <?= ($_POST['scope'] ?? '') === 'all' ? 'checked' : '' ?>> Delete <strong>all</strong> imported BDM data (<?= count($deletable) ?> imports)</label>
         </div>
+        <?php if ($error): ?><div class="alert alert-error" id="purgeError" role="alert" style="margin-bottom:10px;"><strong>Not deleted:</strong> <?= e($error) ?></div><?php endif; ?>
+        <!-- Gives password managers a username field to fill, so they leave the confirmation box alone. -->
+        <input type="text" name="account" autocomplete="username" value="<?= e($me['username']) ?>" readonly hidden>
         <div class="form-grid">
             <div class="field">
-                <label for="confirm">Type <strong>DELETE</strong> to confirm</label>
-                <input type="text" id="confirm" name="confirm" autocomplete="off" required>
+                <label for="confirm">Type the word <strong>DELETE</strong> to confirm</label>
+                <input type="text" id="confirm" name="confirm" autocomplete="off" autocapitalize="characters" spellcheck="false"
+                       data-lpignore="true" data-1p-ignore placeholder="DELETE" required>
             </div>
             <div class="field">
                 <label for="password">Your password</label>
@@ -207,10 +211,14 @@ include __DIR__ . '/../includes/header.php';
 (function () {
     var f = document.getElementById('purgeForm');
     if (!f) return;
+    var shown = document.getElementById('purgeError');
+    if (shown) { shown.scrollIntoView({ block: 'center' }); }
     f.addEventListener('submit', function (ev) {
         var all = f.querySelector('input[name="scope"]:checked').value === 'all';
         var n = f.querySelectorAll('.runPick:checked').length;
         if (!all && n === 0) { ev.preventDefault(); alert('Tick at least one import, or choose "Delete all imported BDM data".'); return; }
+        var c = document.getElementById('confirm');
+        if (c.value.trim().toUpperCase() !== 'DELETE') { ev.preventDefault(); alert('Type the word DELETE in the confirmation box.'); c.focus(); c.select(); return; }
         if (!confirm(all ? 'Permanently delete ALL imported BDM data?' : 'Permanently delete the ' + n + ' selected import(s)?')) ev.preventDefault();
     });
 })();

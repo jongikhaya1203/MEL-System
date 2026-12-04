@@ -231,6 +231,8 @@ a:hover { text-decoration: underline; }
 .sidenav-user .logout { color: #ffb070; }
 
 .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* A definite width, so a wide table scrolls inside its .table-wrap instead of stretching the whole page. */
+.main-col > .container { width: 100%; }
 
 @media print {
     .sidebar, .sitefooter, .no-print { display: none !important; }
@@ -516,3 +518,23 @@ a.dt-card:hover { text-decoration: none; border-color: #b9c0c7; box-shadow: 0 2p
 .dt-member-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .dt-inline-form { display: inline; margin: 0; }
 .btn-link { background: none; border: 0; padding: 0; color: var(--red); font-size: 12px; cursor: pointer; text-decoration: underline; }
+
+/* Processing panel for long imports (forms with data-busy, see includes/footer.php). */
+.busy-overlay { position: fixed; inset: 0; background: rgba(20, 30, 40, .45); display: grid; place-items: center; z-index: 1000; padding: 16px; }
+.busy-box { background: #fff; border-radius: 10px; padding: 22px 26px; max-width: 460px; width: 100%; box-shadow: 0 10px 30px rgba(0,0,0,.25); text-align: center; }
+.busy-box strong { display: block; font-size: 16px; color: var(--brand); margin: 10px 0 6px; word-break: break-word; }
+.busy-box p { margin: 6px 0; }
+.busy-spin { display: inline-block; width: 34px; height: 34px; border: 4px solid #e3e7eb; border-top-color: var(--orange); border-radius: 50%; animation: busy-spin .9s linear infinite; }
+@keyframes busy-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .busy-spin { animation-duration: 3s; } }
+
+/* Progress bar in the processing panel (forms with data-progress, see includes/footer.php). */
+.busy-step { font-size: 13px; color: #46545f; margin: 4px 0 8px; }
+.busy-bar { position: relative; height: 12px; border-radius: 999px; background: #e9edf1; overflow: hidden; }
+.busy-bar > span { display: block; height: 100%; width: 0; background: var(--orange); border-radius: 999px; transition: width .4s ease; }
+.busy-bar.is-indeterminate > span { width: 35% !important; position: absolute; left: -35%; animation: busy-slide 1.4s ease-in-out infinite; }
+@keyframes busy-slide { to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .busy-bar.is-indeterminate > span { animation-duration: 4s; } }
+.busy-figures { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.busy-pct { font-weight: 700; color: var(--brand); }
+.busy-detail { color: #46545f; }
