@@ -1973,6 +1973,40 @@ ALTER TABLE bdm_issued_batches ADD INDEX IF NOT EXISTS idx_bdm_iss_batch_hash (f
 ALTER TABLE bdm_issued_batches ADD COLUMN IF NOT EXISTS summary TEXT NULL;
 
 -- ---------------------------------------------------------------------------
+-- USAASA payment controls (bdm/payments.php, includes/bdm_payments.php).
+-- Every payment action is one run (who, what, how many, invoice total, note);
+-- every installation it moved is one event. Both are append-only: undoing a
+-- step adds a new run, so the history of approvals, payments and reversals is
+-- never lost even though bdm_installations only holds the current step.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bdm_payment_runs (
+    id             INT AUTO_INCREMENT PRIMARY KEY,
+    action         VARCHAR(20)   NOT NULL,
+    scope          VARCHAR(400)  NULL,
+    installations  INT           NOT NULL DEFAULT 0,
+    invoice_total  DECIMAL(14,2) NULL,
+    note           VARCHAR(255)  NULL,
+    actor_id       INT           NOT NULL,
+    created_at     DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_bdm_pay_run_created (created_at),
+    KEY idx_bdm_pay_run_actor (actor_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bdm_payment_events (
+    id               BIGINT AUTO_INCREMENT PRIMARY KEY,
+    run_id           INT           NOT NULL,
+    installation_id  INT           NOT NULL,
+    from_status      ENUM('pending','approved','paid') NOT NULL,
+    to_status        ENUM('pending','approved','paid') NOT NULL,
+    invoice_amount   DECIMAL(12,2) NULL,
+    -- For an override: the payment holds the installation had when it was approved anyway.
+    hold_reasons     VARCHAR(100)  NULL,
+    KEY idx_bdm_pay_event_run (run_id),
+    KEY idx_bdm_pay_event_inst (installation_id),
+    CONSTRAINT fk_bdm_pay_event_run FOREIGN KEY (run_id) REFERENCES bdm_payment_runs(id)
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------
 INSERT INTO users (username, password_hash, full_name, email, role)

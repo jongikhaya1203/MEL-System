@@ -340,6 +340,32 @@ every other existing link to that file keeps the original
 `Content-Disposition: attachment` behavior, so nothing that already
 linked to a POE download changed.
 
+## BDM — USAASA payment approvals (`bdm/payments.php`)
+
+Every installation from a USAASA approvals file moves through *Awaiting
+payment approval → Approved for payment → Paid*, on ticked installations or
+on everything matching the filters. Controls (`includes/bdm_payments.php`):
+
+- **Payment holds.** An installation with no STB serial, or whose STB
+  serial, ID number or invoice number is on another installation too
+  (any agency, any phase), is skipped by *Approve for payment* and listed
+  under the **Held — needs checking** filter. An admin can approve ticked
+  held installations with *Approve held (override)*, which needs a reason
+  and records which holds were overridden.
+- **Segregation of duties.** Whoever approved an installation for payment
+  can't mark it as paid; another user must.
+- **Notes.** *Mark as paid* needs a payment reference; undoing and
+  overriding need a reason (at least 5 characters).
+- **Bulk confirmation.** An action on everything matching the filters
+  shows a confirmation page with the count, invoice total and what will be
+  skipped, and only runs once that count is typed in. The server checks the
+  count, so a stale or scripted request can't change more than was shown.
+- **Append-only history.** Each action is a row in `bdm_payment_runs`
+  (who, when, scope, count, invoice total, note). Each installation it moved
+  is a row in `bdm_payment_events`. Undoing a step adds a new run rather
+  than erasing the earlier one. The page lists recent runs, each with a CSV
+  export for finance, and every installation has a **History** link.
+
 ## Settings & branding
 
 `settings/edit.php` (admin only) edits a single `site_settings` row:
