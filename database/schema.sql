@@ -2085,6 +2085,29 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------
+-- Backups (deploy/backup.php, includes/backup.php, Admin > Backups). One row per run.
+-- status: running | success | partial (made, but the off-server copy failed) | failed.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS backup_log (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    status        VARCHAR(10)  NOT NULL,
+    set_name      VARCHAR(40)  NULL,
+    host          VARCHAR(100) NULL,
+    started_at    DATETIME     NOT NULL,
+    finished_at   DATETIME     NULL,
+    db_bytes      BIGINT       NULL,
+    files_bytes   BIGINT       NULL,
+    plain_bytes   BIGINT       NULL,
+    plain_sha256  CHAR(64)     NULL,
+    tables_count  INT          NULL,
+    rows_count    BIGINT       NULL,
+    verified      TINYINT(1)   NOT NULL DEFAULT 0,
+    copied_to     VARCHAR(255) NULL,
+    message       TEXT         NULL,
+    KEY idx_backup_started (started_at)
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------
 INSERT INTO users (username, password_hash, full_name, email, role)

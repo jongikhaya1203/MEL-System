@@ -26,3 +26,7 @@ export/
 Thumbs.db
 storage/indigent_imports/*
 !storage/indigent_imports/.htaccess
+
+# Backup encryption key (includes/backup.php) - keep a copy OFF the server; never commit
+config/backup_key.php
+config/config.local.php.bak

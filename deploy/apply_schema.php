@@ -21,8 +21,8 @@ if (PHP_SAPI !== 'cli') {
 }
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../includes/db_privileges.php';
-$adminUser = getenv('MEL_DB_ADMIN_USER') ?: DB_USER;
-$adminPass = getenv('MEL_DB_ADMIN_USER') ? (string)getenv('MEL_DB_ADMIN_PASS') : DB_PASS;
+// Environment, then C:\ProgramData\MEL-Sync\db-admin.ini (scheduled tasks), then the configured account.
+[$adminUser, $adminPass] = db_admin_credentials();
 
 $sql = file_get_contents(__DIR__ . '/../database/schema.sql');
 if ($sql === false) {

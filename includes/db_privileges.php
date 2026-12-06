@@ -31,6 +31,8 @@ function db_app_restricted_tables(): array
         'indicator_target_revisions' => ['SELECT, INSERT', []],
         'allocation_deadline_revisions' => ['SELECT, INSERT', []],
         'notification_log' => ['SELECT, INSERT', []],
+        // Written only by deploy/backup.php (administrator account); the web app just shows it.
+        'backup_log' => ['SELECT', []],
     ];
 }
 
@@ -67,11 +69,58 @@ function db_app_apply_grants(PDO $admin, string $db, string $user, string $host)
     return count($stmts);
 }
 
-/** Connects with an administrator account: MEL_DB_ADMIN_USER / MEL_DB_ADMIN_PASS from the environment, else the configured account. */
+/**
+ * Where scheduled tasks (running as SYSTEM: the GitHub pull, the nightly backup) find the
+ * administrator database account once the web application uses its least-privilege account:
+ * an ini file outside the web root, readable only by SYSTEM and Administrators
+ * (written by create_app_db_user.php --write-config).
+ */
+function db_admin_ini_path(): string
+{
+    return rtrim((string)(getenv('ProgramData') ?: 'C:\\ProgramData'), '\\/') . '\\MEL-Sync\\db-admin.ini';
+}
+
+/** [user, password] of the administrator account: environment, then db-admin.ini, then the configured account. */
+function db_admin_credentials(): array
+{
+    if (getenv('MEL_DB_ADMIN_USER')) {
+        return [(string)getenv('MEL_DB_ADMIN_USER'), (string)getenv('MEL_DB_ADMIN_PASS')];
+    }
+    $ini = db_admin_ini_path();
+    if (is_file($ini) && is_readable($ini)) {
+        $c = parse_ini_file($ini, true, INI_SCANNER_RAW) ?: [];
+        if (!empty($c['client']['user'])) {
+            return [(string)$c['client']['user'], (string)($c['client']['password'] ?? '')];
+        }
+    }
+    return [DB_USER, DB_PASS];
+}
+
+/** Writes db-admin.ini and restricts it to SYSTEM and Administrators. */
+function db_admin_save_credentials(string $user, string $pass): string
+{
+    $ini = db_admin_ini_path();
+    if (!is_dir(dirname($ini))) {
+        mkdir(dirname($ini), 0700, true);
+    }
+    file_put_contents($ini, "; MEL System administrator database account, for scheduled tasks (schema updates, backups).\n"
+        . "; Readable only by SYSTEM and Administrators. Written by deploy/create_app_db_user.php.\n[client]\nuser=$user\npassword=\"" . addcslashes($pass, '"\\') . "\"\n", LOCK_EX);
+    if (PHP_OS_FAMILY === 'Windows') {
+        // Remove inherited access; grant only SYSTEM and the Administrators group (well-known SIDs, so any language works).
+        exec('icacls ' . escapeshellarg($ini) . ' /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F 2>&1', $o, $rc);
+        if ($rc !== 0) {
+            fwrite(STDERR, "Warning: could not restrict access to $ini: " . implode(' ', $o) . "\n");
+        }
+    } else {
+        chmod($ini, 0600);
+    }
+    return $ini;
+}
+
+/** Connects with the administrator account (see db_admin_credentials()). */
 function db_admin_connect(): PDO
 {
-    $user = getenv('MEL_DB_ADMIN_USER') ?: DB_USER;
-    $pass = getenv('MEL_DB_ADMIN_USER') ? (string)getenv('MEL_DB_ADMIN_PASS') : DB_PASS;
+    [$user, $pass] = db_admin_credentials();
     $pdo = new PDO('mysql:host=' . DB_HOST . ';port=' . DB_PORT . ';dbname=' . DB_NAME . ';charset=utf8mb4', $user, $pass,
         [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
     $pdo->exec("SET @audit_ip = 'cli', @audit_request = 'cli: deploy'");

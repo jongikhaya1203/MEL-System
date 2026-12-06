@@ -21,6 +21,7 @@ function notification_events(): array
         'dt_rejected' => ['Digital Transformation: document rejected', 'Whoever attached the document, plus the owner body\'s signatories'],
         'dt_signed_off' => ['Digital Transformation: deliverable fully signed off', 'Whoever attached the document, plus the owner body\'s signatories'],
         'ad_access_granted' => ['Directory Access: user granted access to the system', 'The user who was granted access'],
+        'backup_failed' => ['Nightly backup failed (or its off-server copy failed)', 'Every active super admin'],
     ];
 }
 

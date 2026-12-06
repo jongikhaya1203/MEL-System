@@ -54,6 +54,18 @@ Sign in to the server (RDP) as an administrator, then in **PowerShell → Run as
 - **Track another branch** (e.g. a UAT server on `develop`): re-run `install-server.ps1 -Branch develop`.
 - **Roll back:** revert the commit on GitHub (`git revert <sha>; git push`); servers follow within 5 minutes.
 
+## Nightly backups (each server)
+
+1. Optional but strongly recommended: in `config\config.local.php` set `BACKUP_COPY_DIR` to a folder
+   on another server (e.g. `define('BACKUP_COPY_DIR', '\\\\fileserver\\mel_backups');`), and
+   `BACKUP_DIR` if `C:\xampp\mel_backups` is not on the right disk.
+2. Run the first backup by hand (PowerShell as Administrator):
+   `C:\xampp\php\php.exe C:\xampp\htdocs\mel_system\deploy\backup.php`.
+   It prints the **backup key once**. Store it off the server (password manager). Without it,
+   backups can't be restored.
+3. Schedule it: `powershell -ExecutionPolicy Bypass -File C:\xampp\htdocs\mel_system\deploy\install-backup-task.ps1`.
+4. Check **Admin > Backups** the next morning. Do a restore drill each quarter (see the main README).
+
 ## If the repository is made private
 
 The pull uses anonymous HTTPS, which only works while the repository is public. For a private

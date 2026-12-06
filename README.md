@@ -702,6 +702,61 @@ This also re-applies the account's grants so new tables are covered.
 The Audit Trail page then notes that the triggers are checked by the
 deploy script, because the application account can't see them.
 
+## Backups and recovery (`deploy/backup.php`, `deploy/restore.php`, Admin > Backups)
+
+- **What is backed up.** Each nightly set (`mel_backup_YYYYMMDD_HHMMSS` in
+  `BACKUP_DIR`, default `C:\xampp\mel_backups`, outside the web root)
+  holds:
+  - the whole database: a consistent `mysqldump` snapshot with triggers,
+    gzip-compressed;
+  - every uploaded file (`storage/`) and the branding;
+  - `config/app_key.php`, which is needed to decrypt stored SMTP/AD
+    passwords and two-step secrets, and `config.local.php`;
+  - a `manifest.json` with checksums and per-table row counts.
+- **Encrypted while it streams.** The data is encrypted with AES-256-GCM
+  in 1 MB chunks (`includes/backup.php`). No unencrypted copy of the
+  database ever touches the disk. Altered, reordered or truncated files
+  are detected on restore.
+- **The backup key** is `config/backup_key.php`. It's created and printed
+  once by the first backup, is git-ignored, and is never inside a
+  backup. **Keep a copy off the server**; without it nothing can be
+  restored. Admin > Backups shows its fingerprint so a stored copy can be
+  checked.
+- **Each run** checks free disk space first. After the dump it decrypts
+  and decompresses the whole set to verify it against the checksums.
+  Then it copies the set to `BACKUP_COPY_DIR` if set (a folder on another
+  server; strongly recommended) and verifies the copy. It keeps the newest
+  `BACKUP_KEEP` sets (7) locally and `BACKUP_COPY_KEEP` (30) in the copy.
+  Each run is logged in `backup_log`.
+- **Failures** show on Admin > Backups and as a warning on super admins'
+  dashboards when there's no successful backup in 26 hours. They are
+  emailed to super admins through the *Nightly backup failed*
+  notification.
+- **Scheduling.** Run `deploy\install-backup-task.ps1` once as
+  Administrator. The task runs daily at 01:30 as SYSTEM and logs to
+  `C:\ProgramData\MEL-Sync\backup.log`. Once the app uses its
+  least-privilege database account, scheduled tasks read the
+  administrator account from `C:\ProgramData\MEL-Sync\db-admin.ini`
+  (SYSTEM/Administrators only; written by
+  `create_app_db_user.php --write-config`). The GitHub pull's automatic
+  schema updates use the same file.
+- **Restoring** (the backup key must be in `config/backup_key.php` or
+  `MEL_BACKUP_KEY`). `restore.php` executes the dump itself through PHP's
+  MySQL driver, so it doesn't need the `mysql` command-line client
+  (`mysql.exe` is missing or damaged on some XAMPP installs).
+  Backups do use `mysqldump.exe`.
+  - `php deploy/restore.php --list`
+  - `php deploy/restore.php --verify=latest`: full integrity check,
+    changes nothing.
+  - `php deploy/restore.php --restore=latest --to-database=usaasa_mel_restore`:
+    a drill into a separate database. It compares row counts with the
+    manifest; `--exclude-data=table` skips a big table's rows.
+  - Replacing the live database also needs `--replace-live-database`.
+    Take a fresh backup first.
+  - `php deploy/restore.php --extract-files=latest --to=C:\restore\files`
+    unpacks the files: copy `storage/`, `assets/branding/` and
+    `config/app_key.php` back.
+
 ## Documentation (Training Manual, Enterprise & Security Architecture)
 
 Three reference documents under **Administration → Documentation**

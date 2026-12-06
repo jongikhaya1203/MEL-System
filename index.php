@@ -108,6 +108,19 @@ $recentAllocations = $pdo->query(
      LIMIT 8"
 )->fetchAll();
 
+// Super admins: warn when there is no successful backup in the last 26 hours (deploy/backup.php).
+$backupWarning = null;
+if (is_super_admin()) {
+    try {
+        $lastBackup = $pdo->query("SELECT MAX(finished_at) FROM backup_log WHERE status = 'success'")->fetchColumn();
+        if (!$lastBackup || strtotime($lastBackup) < time() - 26 * 3600) {
+            $backupWarning = $lastBackup ? 'The last successful backup was ' . format_datetime($lastBackup) . '.' : 'No successful backup is on record.';
+        }
+    } catch (Throwable $e) {
+        // backup_log not migrated yet
+    }
+}
+
 $pageTitle = 'Dashboard';
 include __DIR__ . '/includes/header.php';
 ?>
@@ -117,6 +130,9 @@ include __DIR__ . '/includes/header.php';
         <p class="subtitle">Overview of monitoring, evaluation &amp; learning activity</p>
     </div>
 </div>
+<?php if ($backupWarning): ?>
+    <div class="alert alert-error"><?= e($backupWarning) ?> <a href="<?= APP_BASE_URL ?>/settings/backups.php">Check backups</a></div>
+<?php endif; ?>
 
 <h2>Findings &amp; Lessons Register</h2>
 <div class="stats-grid">

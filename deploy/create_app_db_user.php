@@ -42,7 +42,7 @@ if (isset($opt['drop'])) {
     echo "Dropped $user@$host.\n";
     exit(0);
 }
-if ($user === (getenv('MEL_DB_ADMIN_USER') ?: DB_USER)) {
+if ($user === db_admin_credentials()[0]) {
     fwrite(STDERR, "The application account must not be the administrator account ($user).\n");
     exit(1);
 }
@@ -58,6 +58,10 @@ $n = db_app_apply_grants($admin, DB_NAME, $user, $host);
 echo ($exists ? 'Updated' : 'Created') . " $user@$host with $n grants on " . DB_NAME . " (rows only; logs append-only; no schema or trigger rights).\n";
 
 if (isset($opt['write-config'])) {
+    // Scheduled tasks (GitHub pull -> apply_schema.php, nightly backup) run as SYSTEM and need the
+    // administrator account once the web app no longer uses it: keep it outside the web root.
+    [$au, $ap] = db_admin_credentials();
+    echo 'Administrator account for scheduled tasks saved to ' . db_admin_save_credentials($au, $ap) . " (SYSTEM and Administrators only).\n";
     $file = __DIR__ . '/../config/config.local.php';
     $current = is_file($file) ? file_get_contents($file) : "<?php\n";
     if (is_file($file)) {
