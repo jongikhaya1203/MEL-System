@@ -2108,6 +2108,42 @@ CREATE TABLE IF NOT EXISTS backup_log (
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------
+-- BDM reconciliation cache (includes/bdm_reconciliation.php). One row per serial key and
+-- item type (stb / dish) per build generation: how many Procurement, Issued Stock and
+-- installation records it has, its phases, beneficiary IDs, payment status counts, and
+-- its result code (procured/issued/installed as 1/0). A rebuild writes a new generation
+-- and then switches bdm_recon_meta.gen to it, so readers never see a half-built table and
+-- no schema rights are needed; old generations are deleted afterwards.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS bdm_recon (
+    type          CHAR(4)      NOT NULL,
+    gen           INT          NOT NULL,
+    k             VARCHAR(100) NOT NULL,
+    procured      INT          NOT NULL DEFAULT 0,
+    issued        INT          NOT NULL DEFAULT 0,
+    installed     INT          NOT NULL DEFAULT 0,
+    in_stock      INT          NOT NULL DEFAULT 0,
+    phases        TINYINT      NOT NULL DEFAULT 0,
+    phase_lo      TINYINT      NULL,
+    phase_hi      TINYINT      NULL,
+    iss_id        VARCHAR(20)  NULL,
+    inst_id       VARCHAR(20)  NULL,
+    pay_approved  INT          NOT NULL DEFAULT 0,
+    paid          INT          NOT NULL DEFAULT 0,
+    code          CHAR(3)      NOT NULL DEFAULT '000',
+    PRIMARY KEY (type, gen, k),
+    KEY idx_bdm_recon_code (type, gen, code)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS bdm_recon_meta (
+    type           CHAR(4)      NOT NULL PRIMARY KEY,
+    gen            INT          NOT NULL DEFAULT 0,
+    built_at       DATETIME     NULL,
+    build_seconds  INT          NULL,
+    signature      VARCHAR(255) NULL,
+    built_by       INT          NULL
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------
 INSERT INTO users (username, password_hash, full_name, email, role)

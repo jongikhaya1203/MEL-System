@@ -702,6 +702,36 @@ This also re-applies the account's grants so new tables are covered.
 The Audit Trail page then notes that the triggers are checked by the
 deploy script, because the application account can't see them.
 
+## BDM — end-to-end serial tracking
+
+- **Serial history** (`bdm/serial.php`, BDM > Reconciliation > Serial history).
+  Enter any set-top box or dish serial to see every record of it, read
+  live through the serial-key indexes in about 10 ms:
+  - Procurement, Issued Stock, the approvals files (with each decision),
+    and installations (with payment status, approver, payer and invoice);
+  - the full payment history and Stock on Hand;
+  - a stage strip (Procured → Issued → Installed → Approved for payment →
+    Paid → In stock);
+  - checks: installed but never procured or issued, approved or paid while
+    not reconciled, recorded twice, phase mismatch, beneficiary mismatch,
+    live payment holds, and rejected in an approvals file but installed.
+
+  ID numbers are masked, and opening a serial's history is logged as
+  personal-information access. Serials on the Reconciliation and USAASA
+  payments lists link straight to it.
+- **Reconciliation is cached.** The per-serial reconciliation of about
+  1.4 million serials was rebuilt on every page view and timed out. It is
+  now kept in `bdm_recon`, which the page reads instantly.
+  - The page shows when it was built and, if imports, decisions, payments
+    or stock have changed since, offers **Rebuild now**.
+  - `cron/bdm_recon_rebuild.php` rebuilds it only when something changed
+    (`--force` always). Schedule it nightly, e.g. after the backup.
+  - A rebuild writes a new generation and then switches to it, so the
+    page never shows a half-built table.
+- **New cross-check: approved or paid, not fully reconciled.** It flags
+  installations approved for payment or paid whose serial is missing from
+  Procurement or Issued Stock.
+
 ## Backups and recovery (`deploy/backup.php`, `deploy/restore.php`, Admin > Backups)
 
 - **What is backed up.** Each nightly set (`mel_backup_YYYYMMDD_HHMMSS` in

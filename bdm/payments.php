@@ -433,7 +433,7 @@ tr.is-active td { background: var(--gray-bg); }
                     <td><input type="checkbox" name="ids[]" value="<?= (int)$r['id'] ?>" class="rowCheck" style="width:auto;" aria-label="Select <?= e($r['full_name']) ?>"></td>
                     <td><?= e(bdm_appr_phase_label((int)$r['phase'])) ?></td>
                     <td><?= e($r['full_name']) ?><div class="hint">ID <?= $r['id_number'] ? e(pii_id($r['id_number'])) : '—' ?></div></td>
-                    <td style="font-family:Consolas,monospace;"><?= e($r['serial_number'] ?? '—') ?></td>
+                    <td style="font-family:Consolas,monospace;"><?= $r['serial_number'] ? '<a href="' . APP_BASE_URL . '/bdm/serial.php?s=' . e(urlencode($r['serial_number'])) . '" title="Full history of this box">' . e($r['serial_number']) . '</a>' : '—' ?></td>
                     <td><?= e(implode(', ', array_filter([$r['local_municipality'], $r['province']]))) ?: '<span class="hint">—</span>' ?></td>
                     <td><?= $r['installed_on'] ? e(format_date($r['installed_on'])) : '<span class="hint">—</span>' ?></td>
                     <td><span class="badge <?= $sb ?>"><?= $si ?> <?= e($sl) ?></span>

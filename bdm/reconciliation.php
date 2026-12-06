@@ -8,6 +8,7 @@
  */
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_reconciliation.php';
 require_once __DIR__ . '/../includes/privacy.php';
@@ -26,15 +27,32 @@ $qKey = $q !== '' ? bdm_key_serial($q) : null;
 $qs = fn(array $extra = []) => '?' . http_build_query(array_filter(array_merge(['type' => $type === 'stb' ? null : $type, 'phase' => $phase ?: null,
     'cat' => $cat ?: null, 'check' => $check ?: null, 'q' => $q !== '' ? $q : null], $extra), fn($v) => $v !== null && $v !== ''));
 
-set_time_limit(120);
-bdm_recon_build($pdo, $type);
+// The reconciliation is read from a cached build (bdm_recon); rebuilding it reads every register,
+// so it happens on request (button below, or cron/bdm_recon_rebuild.php), not on every page view.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'rebuild') {
+    csrf_verify();
+    set_time_limit(0);
+    session_write_close();
+    try {
+        $secs = bdm_recon_rebuild($pdo, $type, (int)current_user()['id']);
+        flash('success', $T['label'] . " reconciliation rebuilt in $secs seconds.");
+    } catch (RuntimeException $ex) {
+        flash('error', $ex->getMessage());
+    }
+    redirect('/bdm/reconciliation.php' . $qs());
+}
+$meta = bdm_recon_meta($pdo, $type);
+$stale = $meta['gen'] && $meta['signature'] !== bdm_recon_signature($pdo);
+$R = bdm_recon_from($type, (int)$meta['gen']);
+$rebuildForm = fn(string $label) => '<form method="post" style="display:inline;" onsubmit="this.querySelector(\'button\').disabled=true; this.querySelector(\'button\').textContent=\'Rebuilding… (a few minutes)\';">'
+    . csrf_field() . '<input type="hidden" name="action" value="rebuild"><button type="submit" class="btn btn-sm">' . e($label) . '</button></form>';
 $phaseSql = $phase ? '(r.phases & ' . (1 << ($phase - 1)) . ') > 0' : '1 = 1';
 $listWhere = $phaseSql . ($cat ? ' AND r.code = ' . $pdo->quote($cat) : '') . ($check ? ' AND ' . $CHECKS[$check][1] : '')
     . ($q !== '' ? ' AND r.k LIKE ' . $pdo->quote('%' . ($qKey ?? strtoupper(preg_replace('/[^a-z0-9]/i', '', $q))) . '%') : '');
 $stageNames = array_keys($T['stages']);
 
 // --- CSV export of the current list ---------------------------------------------
-if (isset($_GET['export'])) {
+if (isset($_GET['export']) && $meta['gen']) {
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="bdm_reconciliation_' . $type . ($phase ? "_phase$phase" : '') . ($cat ? "_$cat" : '') . ($check ? "_$check" : '') . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
@@ -42,7 +60,7 @@ if (isset($_GET['export'])) {
     fputcsv($out, array_merge([$T['serial'], 'Result'], array_map('ucfirst', $stageNames), $T['stock'] ? ['In Stock on Hand'] : [], ['Cross-checks']));
     $last = '';
     do {
-        $keys = $pdo->query("SELECT r.* FROM recon r WHERE $listWhere AND r.k > " . $pdo->quote($last) . ' ORDER BY r.k LIMIT 1000')->fetchAll();
+        $keys = $pdo->query("SELECT r.* FROM $R AND $listWhere AND r.k > " . $pdo->quote($last) . ' ORDER BY r.k LIMIT 1000')->fetchAll();
         $det = bdm_recon_details($pdo, $type, array_column($keys, 'k'));
         foreach ($keys as $r) {
             $serial = '';
@@ -69,6 +87,7 @@ function bdm_recon_serial_lc(string $s): string
 function bdm_recon_flag(array $r, string $check): bool
 {
     return match ($check) {
+        'payment' => ((int)$r['pay_approved'] + (int)$r['paid']) > 0 && $r['code'] !== '111',
         'phase' => $r['phase_lo'] !== null && $r['phase_lo'] !== $r['phase_hi'],
         'beneficiary' => $r['iss_id'] !== null && $r['inst_id'] !== null && $r['iss_id'] !== $r['inst_id'],
         'repeat' => $r['procured'] > 1 || $r['issued'] > 1 || $r['installed'] > 1,
@@ -78,31 +97,31 @@ function bdm_recon_flag(array $r, string $check): bool
 // --- Figures -------------------------------------------------------------------
 $tot = $pdo->query("SELECT COUNT(*) serials, SUM(r.procured > 0) procured, SUM(r.issued > 0) issued, SUM(r.installed > 0) installed,
                            SUM(r.code = '111') reconciled, SUM(r.code = '100' AND r.in_stock > 0) proc_in_stock
-                    FROM recon r WHERE $phaseSql")->fetch();
+                    FROM $R AND $phaseSql")->fetch();
 $tot = array_map('intval', $tot);
-$byCat = $pdo->query("SELECT r.code, COUNT(*) n FROM recon r WHERE $phaseSql GROUP BY r.code")->fetchAll(PDO::FETCH_KEY_PAIR);
+$byCat = $pdo->query("SELECT r.code, COUNT(*) n FROM $R AND $phaseSql GROUP BY r.code")->fetchAll(PDO::FETCH_KEY_PAIR);
 $checkCounts = [];
 foreach ($CHECKS as $key => [, $sql]) {
-    $checkCounts[$key] = (int)$pdo->query("SELECT COUNT(*) FROM recon r WHERE $phaseSql AND $sql")->fetchColumn();
+    $checkCounts[$key] = (int)$pdo->query("SELECT COUNT(*) FROM $R AND $phaseSql AND $sql")->fetchColumn();
 }
 $phaseCounts = [];
 foreach (BDM_PHASES as $n => $l) {
-    $phaseCounts[$n] = (int)$pdo->query('SELECT COUNT(*) FROM recon r WHERE (r.phases & ' . (1 << ($n - 1)) . ') > 0')->fetchColumn();
+    $phaseCounts[$n] = (int)$pdo->query("SELECT COUNT(*) FROM $R AND (r.phases & " . (1 << ($n - 1)) . ') > 0')->fetchColumn();
 }
 // By phase: how far each phase's serials got.
 $byPhase = [];
 foreach (BDM_PHASES as $n => $l) {
     $bit = 1 << ($n - 1);
     $byPhase[$n] = array_map('intval', $pdo->query("SELECT COUNT(*) serials, SUM(r.procured > 0) procured, SUM(r.issued > 0) issued, SUM(r.installed > 0) installed,
-                                                    SUM(r.code = '111') reconciled FROM recon r WHERE (r.phases & $bit) > 0")->fetch());
+                                                    SUM(r.code = '111') reconciled FROM $R AND (r.phases & $bit) > 0")->fetch());
 }
 
 // --- List ----------------------------------------------------------------------------
 $perPage = 50;
-$total = (int)$pdo->query("SELECT COUNT(*) FROM recon r WHERE $listWhere")->fetchColumn();
+$total = (int)$pdo->query("SELECT COUNT(*) FROM $R AND $listWhere")->fetchColumn();
 $pages = max(1, (int)ceil($total / $perPage));
 $page = min($pages, max(1, (int)($_GET['page'] ?? 1)));
-$rows = ($cat || $check || $q !== '') ? $pdo->query("SELECT r.* FROM recon r WHERE $listWhere ORDER BY r.k LIMIT $perPage OFFSET " . (($page - 1) * $perPage))->fetchAll() : [];
+$rows = ($cat || $check || $q !== '') ? $pdo->query("SELECT r.* FROM $R AND $listWhere ORDER BY r.k LIMIT $perPage OFFSET " . (($page - 1) * $perPage))->fetchAll() : [];
 $det = bdm_recon_details($pdo, $type, array_column($rows, 'k'));
 $statusIcon = ['good' => '&#10003;', 'info' => '&#8505;', 'warning' => '&#9888;', 'serious' => '&#9888;', 'critical' => '&#10007;'];
 $pct = fn($n, $d) => $d ? round($n / $d * 100) . '%' : '—';
@@ -149,6 +168,15 @@ tr.is-active td { background: var(--gray-bg); }
         <a class="pr-tab<?= $type === $key ? ' is-active' : '' ?>" href="<?= e($qs(['type' => $key === 'stb' ? null : $key, 'cat' => null, 'check' => null, 'page' => null])) ?>"><?= e($t['label']) ?> <small>by <?= e(bdm_recon_serial_lc($t['serial'])) ?></small></a>
     <?php endforeach; ?>
 </nav>
+<?php if (!$meta['gen']): ?>
+    <div class="alert alert-warning">The <?= e(strtolower($T['label'])) ?> reconciliation hasn't been built yet. Building it reads every Procurement, Issued Stock and
+        installation record and takes a few minutes. <?= $rebuildForm('Build it now') ?></div>
+<?php elseif ($stale): ?>
+    <div class="alert alert-warning">Built <?= e(format_datetime($meta['built_at'])) ?> (took <?= (int)$meta['build_seconds'] ?>s). Imports, decisions, payments or stock
+        have changed since, so these figures may be out of date. <?= $rebuildForm('Rebuild now') ?></div>
+<?php else: ?>
+    <p class="hint">Up to date — built <?= e(format_datetime($meta['built_at'])) ?> from the current registers (took <?= (int)$meta['build_seconds'] ?>s). <?= $rebuildForm('Rebuild') ?></p>
+<?php endif; ?>
 <nav class="pr-tabs" aria-label="Phase">
     <a class="pr-tab<?= $phase === 0 ? ' is-active' : '' ?>" href="<?= e($qs(['phase' => null, 'page' => null])) ?>">All phases</a>
     <?php foreach (BDM_PHASES as $n => $label): ?>
@@ -157,11 +185,11 @@ tr.is-active td { background: var(--gray-bg); }
 </nav>
 
 <?php if (!$tot['serials']): ?>
-    <div class="card">
+    <?php if ($meta['gen']): ?><div class="card">
         <p>No <?= e(strtolower($T['label'])) ?> to reconcile<?= $phase ? ' for ' . e(BDM_PHASES[$phase]) : '' ?> yet. Serials come from
             <a href="<?= APP_BASE_URL ?>/bdm/procurement.php">Procurement</a>, <a href="<?= APP_BASE_URL ?>/bdm/issued.php">Issued Stock</a> and installations
             (<a href="<?= APP_BASE_URL ?>/bdm/progress_import.php">Progress Report imports</a> and <a href="<?= APP_BASE_URL ?>/bdm/approvals.php">Approvals</a>).</p>
-    </div>
+    </div><?php endif; ?>
 <?php else: ?>
 
 <div class="rc-flow">
@@ -262,7 +290,7 @@ tr.is-active td { background: var(--gray-bg); }
                 $serial = ''; foreach ($stageNames as $s) { $serial = $serial ?: ($det[$s][$r['k']][0]['serial'] ?? ''); }
                 $flags = array_filter(array_keys($CHECKS), fn($c) => bdm_recon_flag($r, $c)); ?>
                 <tr>
-                    <td style="font-family:Consolas,monospace; white-space:nowrap;"><strong><?= e($serial ?: $r['k']) ?></strong></td>
+                    <td style="font-family:Consolas,monospace; white-space:nowrap;"><a href="<?= APP_BASE_URL ?>/bdm/serial.php?s=<?= e(urlencode($serial ?: $r['k'])) ?>" title="Full history of this serial"><strong><?= e($serial ?: $r['k']) ?></strong></a></td>
                     <td><span class="rc-status rc-<?= $cs ?>"><?= $statusIcon[$cs] ?> <?= e($cl) ?></span></td>
                     <?php foreach ($stageNames as $s): $d = bdm_recon_describe($s, $det[$s][$r['k']] ?? []); ?>
                         <td class="stage"><?= $d !== '' ? e($d) : '<span class="rc-none">&mdash; not recorded</span>' ?></td>

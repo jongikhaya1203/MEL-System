@@ -113,7 +113,7 @@ function module_access_definitions(): array
             'Import an issued-stock file for a phase, check it, update the baseline' => ['roles' => ['admin', 'manager']],
             'Approve or reject flagged rows' => ['roles' => ['admin', 'manager']],
         ]],
-        'BDM Reconciliation (procured → issued → installed)' => ['key' => 'bdm_reconciliation', 'href' => '/bdm/reconciliation.php', 'match' => ['exact' => ['/bdm/reconciliation.php']], 'levels' => [
+        'BDM Reconciliation (procured → issued → installed)' => ['key' => 'bdm_reconciliation', 'href' => '/bdm/reconciliation.php', 'match' => ['exact' => ['/bdm/reconciliation.php', '/bdm/serial.php']], 'levels' => [
             'View reconciliation, look up serials, export CSV' => ['roles' => ['admin', 'manager']],
         ]],
         'BDM Delete Imported Data (registry, CSV and asset imports)' => ['key' => 'bdm_import_purge', 'href' => '/bdm/imported_data.php', 'match' => ['exact' => ['/bdm/imported_data.php']], 'levels' => [

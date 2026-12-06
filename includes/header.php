@@ -131,6 +131,7 @@ $navItems = [
         ['label' => 'Procurement', 'href' => '/bdm/procurement.php', 'exact' => ['/bdm/procurement.php', '/bdm/procurement_batch.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Issued Stock', 'href' => '/bdm/issued.php', 'exact' => ['/bdm/issued.php', '/bdm/issued_batch.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Reconciliation', 'href' => '/bdm/reconciliation.php', 'exact' => ['/bdm/reconciliation.php'], 'roles' => ['admin', 'manager']],
+        ['label' => 'Serial history', 'nested' => true, 'href' => '/bdm/serial.php', 'exact' => ['/bdm/serial.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Stock on Hand', 'href' => '/bdm/assets.php', 'exact' => ['/bdm/assets.php', '/bdm/asset_export.php']],
         ['label' => 'Capture stock', 'nested' => true, 'href' => '/bdm/asset_form.php', 'exact' => ['/bdm/asset_form.php'],
             'roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer', 'planner']],
