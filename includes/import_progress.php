@@ -56,6 +56,8 @@ function import_begin(PDO $pdo, string $kind, ?array $file): ?string
                 . 'tick "Import it again anyway" and choose the file again.';
         }
     }
+    // High-volume tables aren't audited row by row during an import; import_log records it (includes/audit_trail.php).
+    $pdo->exec('SET @audit_bulk = ' . $pdo->quote('import:' . $kind));
     return null;
 }
 

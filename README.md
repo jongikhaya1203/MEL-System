@@ -346,9 +346,10 @@ Every installation from a USAASA approvals file moves through *Awaiting
 payment approval → Approved for payment → Paid*, on ticked installations or
 on everything matching the filters. Controls (`includes/bdm_payments.php`):
 
-- **Payment holds.** An installation with no STB serial, or whose STB
+- **Payment holds.** An installation with no STB serial, whose STB
   serial, ID number or invoice number is on another installation too
-  (any agency, any phase), is skipped by *Approve for payment* and listed
+  (any agency, any phase), or whose STB serial isn't on any procurement
+  record (`bdm_procurement`), is skipped by *Approve for payment* and listed
   under the **Held — needs checking** filter. An admin can approve ticked
   held installations with *Approve held (override)*, which needs a reason
   and records which holds were overridden.
@@ -555,6 +556,42 @@ get at a number.
   barcode scanning even for same-origin use — corrected to
   `geolocation=(self), camera=(self), microphone=()` and verified live
   via the response headers.
+
+## Audit Trail (super admin — `reports/audit_trail.php`)
+
+Records every create, change and delete on 36 business tables: who did
+it, when, from which page and IP address, and the old and new value of
+each changed field. It covers registers, sites, Broadband, indigent
+applications, assets, Digital Transformation, CMS and settings, users and
+access, and BDM approve/reject decisions. Filter by record type, record
+ID, user, action and date, and export to CSV.
+
+- **Recorded by database triggers**, not by the pages
+  (`includes/audit_trail.php`). Every write path is covered, including
+  future code and SQL run by hand. The triggers are generated from each
+  table's current columns.
+  - `deploy/apply_schema.php` rebuilds them after every schema change.
+  - The Audit Trail page warns when any trigger is missing or out of
+    date, with a button to install or update them.
+  - After importing `schema.sql` by hand in phpMyAdmin, open the page
+    once and click that button.
+- **Who and where**:
+  - `config/db.php` sets `@audit_ip` and `@audit_request` on every
+    connection.
+  - `require_login()` sets `@audit_user_id`.
+  - Changes made outside a sign-in show as "System / not signed in",
+    e.g. failed-login lockouts and `cron/ad_sync.php`.
+- **Append-only**: triggers on `data_audit_log` refuse UPDATE and DELETE.
+- **Redaction and noise**: password columns are logged only as
+  `[redacted]`. `updated_at`, `last_login_at` and
+  `failed_login_attempts` are not logged.
+- **Bulk operations**: while `import_begin()`, the indigent registry
+  import or the BDM purge is running, indigent applications and assets
+  aren't logged row by row (`@audit_bulk`). `import_log` records the
+  import or purge itself. Other tables are still logged during imports.
+- **Super admin only**, because the log contains the personal data that
+  was changed. Exports and trigger installs are recorded in
+  `access_audit_log`.
 
 ## Documentation (Training Manual, Enterprise & Security Architecture)
 

@@ -51,6 +51,8 @@ function require_login(): void
     // See includes/access_matrix.php for module_key_for_path()/is_module_denied().
     $pdo = $GLOBALS['pdo'] ?? null;
     if ($pdo instanceof PDO) {
+        // Every change this request makes is attributed to this user in the audit trail.
+        $pdo->exec('SET @audit_user_id = ' . (int)$user['id']);
         $moduleKey = module_key_for_path($relPath);
         if ($moduleKey !== null && is_module_denied($pdo, $user['id'], $moduleKey)) {
             http_response_code(403);

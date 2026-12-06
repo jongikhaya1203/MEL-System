@@ -12,7 +12,7 @@ if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit;
 }
-require __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/../config/config.php';
 
 $sql = file_get_contents(__DIR__ . '/../database/schema.sql');
 if ($sql === false) {
@@ -47,3 +47,8 @@ if ($db->errno) {
     exit(1);
 }
 echo "Schema applied to " . DB_NAME . " ($n statements).\n";
+
+// Audit triggers are generated from the tables' current columns, so rebuild them after every schema change.
+require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../includes/audit_trail.php';
+echo 'Audit triggers installed: ' . audit_install_triggers($pdo) . ".\n";

@@ -166,6 +166,7 @@ $adminNavItems = [
 ];
 $superAdminNavItems = [
     ['label' => 'Access Review', 'icon' => 'shield', 'href' => '/users/access_review.php', 'exact' => ['/users/access_review.php']],
+    ['label' => 'Audit Trail', 'icon' => 'data', 'href' => '/reports/audit_trail.php', 'exact' => ['/reports/audit_trail.php']],
     ['label' => 'Directory Access (AD)', 'icon' => 'directory', 'href' => '/users/directory.php', 'exact' => ['/users/directory.php']],
     ['label' => 'Email &amp; Notifications', 'icon' => 'mail', 'href' => '/settings/email.php', 'exact' => ['/settings/email.php', '/settings/test_email.php']],
     ['label' => 'Settings', 'icon' => 'settings', 'href' => '/settings/edit.php', 'exact' => ['/settings/edit.php']],

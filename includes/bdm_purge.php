@@ -152,6 +152,8 @@ function bdm_purge_applications(PDO $pdo, string $where, int $id, int $limit, ar
 function bdm_purge_step(PDO $pdo, array &$job, float $budget = 4.0): bool
 {
     $until = microtime(true) + $budget;
+    // A purge deletes whole imports; it is recorded as such, not row by row in the audit trail (includes/audit_trail.php).
+    $pdo->exec("SET @audit_bulk = 'purge'");
     while (microtime(true) < $until) {
         if ($job['batches']) {
             $id = $job['batches'][0];

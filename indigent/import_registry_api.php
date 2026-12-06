@@ -21,6 +21,8 @@ require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/indigent_registry.php';
 require_role(['admin', 'manager']);
+// Registry imports write indigent_applications in bulk; the batch is the record, not the audit trail (includes/audit_trail.php).
+$pdo->exec("SET @audit_bulk = 'import:indigent_registry'");
 
 const INDIGENT_IMPORT_CHUNK = 8 * 1024 * 1024; // 8 MB — well below the 40 MB post_max_size
 

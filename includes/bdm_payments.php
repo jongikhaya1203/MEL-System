@@ -2,9 +2,9 @@
 /**
  * USAASA payment controls for bdm/payments.php.
  *
- *  - Payment holds: an installation with no STB serial, or whose STB serial,
+ *  - Payment holds: an installation with no STB serial, whose STB serial,
  *    beneficiary ID number or invoice number is on another installation too,
- *    can't be approved for payment by the normal action. An admin can approve
+ *    or whose STB serial isn't on any procurement record, can't be approved for payment by the normal action. An admin can approve
  *    ticked held installations with "override", which needs a reason and
  *    records which holds were overridden.
  *  - Segregation of duties: whoever approved an installation for payment
@@ -48,6 +48,8 @@ function bdm_pay_holds(): array
         'dup_serial' => ['Duplicate STB serial', 'IFNULL(' . bdm_dup_condition('serial', 'i') . ', 0)'],
         'dup_id' => ['Duplicate ID number', 'IFNULL(' . bdm_dup_condition('id', 'i') . ', 0)'],
         'dup_invoice' => ['Duplicate invoice', 'IFNULL(' . bdm_dup_condition('invoice', 'i') . ', 0)'],
+        // Reconciliation: the box must be on a procurement record (any phase, any supplier file).
+        'not_procured' => ['STB serial not in procurement', 'i.serial_key IS NOT NULL AND NOT EXISTS (SELECT 1 FROM bdm_procurement p WHERE p.stb_key = i.serial_key)'],
     ];
 }
 

@@ -2007,6 +2007,29 @@ CREATE TABLE IF NOT EXISTS bdm_payment_events (
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------
+-- Data-change audit trail (includes/audit_trail.php, Admin > Audit Trail).
+-- Filled by triggers on the audited tables, which are generated from their
+-- columns and installed by deploy/apply_schema.php (or the Audit Trail page),
+-- not by this file. changes is JSON: an update {"column": [old, new], ...}
+-- (changed columns only); an insert or delete, the whole row. Passwords are
+-- logged as "[redacted]". Append-only: triggers refuse UPDATE and DELETE.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS data_audit_log (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    table_name  VARCHAR(64)  NOT NULL,
+    record_id   VARCHAR(100) NULL,
+    action      ENUM('insert','update','delete') NOT NULL,
+    changes     MEDIUMTEXT   NULL,
+    user_id     INT          NULL,
+    ip_address  VARCHAR(45)  NULL,
+    request     VARCHAR(255) NULL,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_audit_record (table_name, record_id),
+    KEY idx_audit_created (created_at),
+    KEY idx_audit_user (user_id, created_at)
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------
 INSERT INTO users (username, password_hash, full_name, email, role)

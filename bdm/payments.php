@@ -375,7 +375,8 @@ tr.is-active td { background: var(--gray-bg); }
     </table>
     </div>
     <p class="hint" style="margin-bottom:0;">Installations come from <a href="<?= APP_BASE_URL ?>/bdm/approvals.php">Approvals</a> files with agency USAASA, once they are in the baseline (added clean or approved).
-        Darker bar: paid; lighter: approved for payment. <strong>Held</strong>: no STB serial, or the STB serial, ID number or invoice is on another installation too — these are skipped by
+        Darker bar: paid; lighter: approved for payment. <strong>Held</strong>: no STB serial, the STB serial, ID number or invoice is on another installation too,
+        or the STB serial isn't on any <a href="<?= APP_BASE_URL ?>/bdm/procurement.php">procurement</a> record — these are skipped by
         “Approve for payment”; an admin can approve ticked ones with “Approve held (override)” and a reason.</p>
 </div>
 
