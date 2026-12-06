@@ -2,7 +2,8 @@
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_login();
+require_once __DIR__ . '/../includes/privacy.php';
+require_pii_access();
 
 $id = (int)($_GET['id'] ?? 0);
 $type = $_GET['type'] ?? '';
@@ -26,6 +27,8 @@ if (!is_file($path)) {
     http_response_code(404);
     die('The file is missing from storage.');
 }
+
+pii_log($pdo, 'file', 'indigent_applications', $id, 1, $type);
 
 $finfo = finfo_open(FILEINFO_MIME_TYPE);
 $mime = finfo_file($finfo, $path);

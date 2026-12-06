@@ -148,11 +148,24 @@ function audit_trigger_defs(PDO $pdo, string $table, array $opt): array
     return $defs;
 }
 
-/** Triggers that keep data_audit_log itself append-only. */
+/**
+ * Triggers that keep the logs append-only: name => [table, event, body].
+ * One narrow exception: POPIA erasure (indigent_anonymise() in includes/privacy.php)
+ * may replace an entry's `changes` with an "erased" marker while @audit_erase is
+ * set — every other column, and any delete, is still refused.
+ */
 function audit_guard_defs(): array
 {
-    $deny = "BEGIN\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'data_audit_log is append-only';\nEND";
-    return ['audit_log_no_update' => ['UPDATE', $deny, 'BEFORE'], 'audit_log_no_delete' => ['DELETE', $deny, 'BEFORE']];
+    $deny = fn(string $t) => "BEGIN\n  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '$t is append-only';\nEND";
+    $eraseOnly = "BEGIN\n  IF @audit_erase IS NULL OR NOT (OLD.id <=> NEW.id AND OLD.table_name <=> NEW.table_name AND OLD.record_id <=> NEW.record_id"
+        . " AND OLD.action <=> NEW.action AND OLD.user_id <=> NEW.user_id AND OLD.ip_address <=> NEW.ip_address AND OLD.request <=> NEW.request"
+        . " AND OLD.created_at <=> NEW.created_at) THEN\n    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'data_audit_log is append-only';\n  END IF;\nEND";
+    return [
+        'audit_log_no_update' => ['data_audit_log', 'UPDATE', $eraseOnly],
+        'audit_log_no_delete' => ['data_audit_log', 'DELETE', $deny('data_audit_log')],
+        'audit_pii_no_update' => ['pii_access_log', 'UPDATE', $deny('pii_access_log')],
+        'audit_pii_no_delete' => ['pii_access_log', 'DELETE', $deny('pii_access_log')],
+    ];
 }
 
 /** Every trigger the audit trail needs: name => [table, event, body, timing]. */
@@ -164,8 +177,8 @@ function audit_all_defs(PDO $pdo): array
             $all[$name] = [$table, $event, $body, 'AFTER'];
         }
     }
-    foreach (audit_guard_defs() as $name => [$event, $body, $timing]) {
-        $all[$name] = ['data_audit_log', $event, $body, $timing];
+    foreach (audit_guard_defs() as $name => [$table, $event, $body]) {
+        $all[$name] = [$table, $event, $body, 'BEFORE'];
     }
     return $all;
 }

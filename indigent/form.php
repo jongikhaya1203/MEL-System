@@ -14,7 +14,12 @@ if (isset($_GET['id'])) {
         flash('error', 'Application not found.');
         redirect('/indigent/list.php');
     }
+    if (!empty($editing['anonymised_at'])) {
+        flash('error', 'This application\'s personal information was erased (POPIA), so it can no longer be edited.');
+        redirect('/indigent/view.php?id=' . (int)$editing['id']);
+    }
 }
+$consentRecorded = !empty($editing['popia_consent_at']);
 
 $suggestedRef = $editing['reference_code'] ?? next_application_reference_code($pdo);
 $provinces = sa_provinces();
@@ -186,6 +191,24 @@ include __DIR__ . '/../includes/header.php';
                     <input type="checkbox" name="declares_grant_with_proof" value="1" style="width:auto; margin-top:3px;" required <?= !empty($editing['declares_grant_with_proof']) ? 'checked' : '' ?>>
                     Is a recipient of a social grant, and has provided proof of such.
                 </label>
+            </div>
+
+            <div class="field" style="margin:16px 0 12px; padding:12px; border:1px solid var(--border); border-radius:6px; background:#fff;">
+                <strong>Privacy notice (POPIA)</strong>
+                <p class="hint" style="margin:6px 0;">Read this to the applicant. USAASA collects the applicant's name, ID number, contact details, address, GPS location,
+                    household photo, income and grant information and signature only to assess eligibility for the set-top-box subsidy and SABC TV licence concession,
+                    to install and verify the equipment, to prevent duplicate or fraudulent claims, and to report on the programme. It may be verified with SABC, SASSA
+                    and Home Affairs and shared with the appointed installer for the installation. It is kept securely, seen only by authorised staff, and removed after
+                    the retention period. The applicant may ask to see or correct it, or object to its use, by contacting USAASA's Information Officer. Without it the
+                    application can't be assessed.</p>
+                <?php if ($consentRecorded): ?>
+                    <span class="hint">Consent recorded on <?= e(format_datetime($editing['popia_consent_at'])) ?>.</span>
+                <?php else: ?>
+                    <label style="display:flex; align-items:flex-start; gap:8px; font-weight:600;">
+                        <input type="checkbox" name="popia_consent" value="1" style="width:auto; margin-top:3px;" required>
+                        The applicant was given this notice and consents to their personal information being processed for these purposes.
+                    </label>
+                <?php endif; ?>
             </div>
 
             <div class="field">

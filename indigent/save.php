@@ -83,6 +83,24 @@ if (!$declaresSA || !$declaresIncome || !$declaresConcession || !$declaresGrant)
     redirect($backUrl);
 }
 
+// POPIA consent: required whenever it isn't on record yet (every new capture, and an older or
+// imported application the first time it is edited). Once recorded it isn't asked again.
+$existing = null;
+if ($id > 0) {
+    $s = $pdo->prepare('SELECT popia_consent_at, anonymised_at FROM indigent_applications WHERE id = ?');
+    $s->execute([$id]);
+    $existing = $s->fetch() ?: null;
+    if ($existing && $existing['anonymised_at']) {
+        flash('error', 'This application\'s personal information was erased (POPIA), so it can no longer be edited.');
+        redirect('/indigent/view.php?id=' . $id);
+    }
+}
+$consentOnFile = $existing && $existing['popia_consent_at'];
+if (!$consentOnFile && empty($_POST['popia_consent'])) {
+    flash('error', 'Read the privacy notice to the applicant and tick that they consent before saving.');
+    redirect($backUrl);
+}
+
 $signatureDataUrl = $_POST['signature_data'] ?? '';
 $signatureFilename = $signatureDataUrl !== '' ? store_signature_data_url($signatureDataUrl) : null;
 if (!$signatureFilename) {
@@ -121,7 +139,8 @@ if ($id > 0) {
             number_of_pupils=?, distance_north_km=?, distance_south_km=?, distance_east_km=?, distance_west_km=?,
             monthly_income=?, has_functional_tv=?,
             declares_south_african=?, declares_income_under_3200=?, declares_sabc_concession=?, declares_grant_with_proof=?,
-            signature_filename=?, signed_at=NOW()
+            signature_filename=?, signed_at=NOW(),
+            popia_consent_at = COALESCE(popia_consent_at, NOW()), popia_consent_by = COALESCE(popia_consent_by, ?)
          WHERE id=?"
     );
     try {
@@ -133,6 +152,7 @@ if ($id > 0) {
             $monthlyIncomeRaw, $hasTv,
             $declaresSA, $declaresIncome, $declaresConcession, $declaresGrant,
             $signatureFilename,
+            $user['id'],
             $id,
         ]);
     } catch (PDOException $e) {
@@ -155,8 +175,8 @@ try {
             number_of_pupils, distance_north_km, distance_south_km, distance_east_km, distance_west_km,
             monthly_income, has_functional_tv,
             declares_south_african, declares_income_under_3200, declares_sabc_concession, declares_grant_with_proof,
-            signature_filename, signed_at, captured_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)"
+            signature_filename, signed_at, captured_by, popia_consent_at, popia_consent_by
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, NOW(), ?)"
     );
     $stmt->execute([
         $fields['reference_code'], $fields['first_name'], $fields['surname'], $idNumber, $idCaptureMethod,
@@ -165,7 +185,7 @@ try {
         (int)$numberOfPupilsRaw, $distanceNorth, $distanceSouth, $distanceEast, $distanceWest,
         $monthlyIncomeRaw, $hasTv,
         $declaresSA, $declaresIncome, $declaresConcession, $declaresGrant,
-        $signatureFilename, $user['id'],
+        $signatureFilename, $user['id'], $user['id'],
     ]);
 } catch (PDOException $e) {
     if ($e->getCode() === '23000') {

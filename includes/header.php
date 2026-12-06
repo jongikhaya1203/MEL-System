@@ -120,7 +120,7 @@ $navItems = [
         ['label' => 'Beneficiary Application Form', 'href' => '/indigent/form.php', 'exact' => ['/indigent/form.php'],
             'roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer']],
         ['label' => 'Beneficiary Applications', 'href' => '/indigent/list.php', 'dir' => 'indigent',
-            'exclude' => ['/indigent/form.php']],
+            'exclude' => ['/indigent/form.php'], 'roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer']], // PII_ROLES (includes/privacy.php)
         ['label' => 'AI Reporting', 'href' => '/bdm/ai_reporting.php', 'exact' => ['/bdm/ai_reporting.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Progress Report', 'href' => '/bdm/progress.php', 'exact' => ['/bdm/progress.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Import installations', 'nested' => true, 'href' => '/bdm/progress_import.php', 'exact' => ['/bdm/progress_import.php'], 'roles' => ['admin', 'manager']],
@@ -167,6 +167,7 @@ $adminNavItems = [
 $superAdminNavItems = [
     ['label' => 'Access Review', 'icon' => 'shield', 'href' => '/users/access_review.php', 'exact' => ['/users/access_review.php']],
     ['label' => 'Audit Trail', 'icon' => 'data', 'href' => '/reports/audit_trail.php', 'exact' => ['/reports/audit_trail.php']],
+    ['label' => 'Privacy (POPIA)', 'icon' => 'shield', 'href' => '/settings/privacy.php', 'exact' => ['/settings/privacy.php']],
     ['label' => 'Directory Access (AD)', 'icon' => 'directory', 'href' => '/users/directory.php', 'exact' => ['/users/directory.php']],
     ['label' => 'Email &amp; Notifications', 'icon' => 'mail', 'href' => '/settings/email.php', 'exact' => ['/settings/email.php', '/settings/test_email.php']],
     ['label' => 'Settings', 'icon' => 'settings', 'href' => '/settings/edit.php', 'exact' => ['/settings/edit.php']],

@@ -70,10 +70,12 @@ function module_access_definitions(): array
             'Complete / sign a site pre-assessment form' => ['roles' => ['admin', 'manager', 'planner', 'field_worker', 'back_office']],
         ]],
         'Beneficiary Applications' => ['key' => 'indigent', 'href' => '/indigent/list.php', 'match' => ['dir' => 'indigent'], 'levels' => [
-            'View' => ['roles' => ['all']],
+            // Personal information: only the roles that capture or manage applications (PII_ROLES, includes/privacy.php).
+            'View' => ['roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer']],
             'Capture / edit' => ['roles' => ['admin', 'manager', 'field_worker', 'indigent_capturer']],
             'Bulk import' => ['roles' => ['admin', 'manager']],
             'Permanently delete' => ['roles' => ['super_admin']],
+            'Erase personal information (POPIA)' => ['roles' => ['super_admin']],
         ]],
         'Digital Transformation (ERP, MEL, E-Procurement, Service Desk, Network Tool)' => ['key' => 'digital', 'href' => '/digital/index.php', 'match' => ['dir' => 'digital'], 'levels' => [
             'View registers, documents and sign-off history' => ['roles' => ['all']],

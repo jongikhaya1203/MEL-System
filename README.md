@@ -593,6 +593,59 @@ ID, user, action and date, and export to CSV.
   was changed. Exports and trigger installs are recorded in
   `access_audit_log`.
 
+## POPIA — personal information (`includes/privacy.php`, Admin > Privacy (POPIA))
+
+- **Who can see beneficiary records.** Only `admin`, `manager`,
+  `field_worker` and `indigent_capturer` (`PII_ROLES`; portal roles act
+  as their base role) can open beneficiary applications: list, view,
+  print, photo/signature and export. Other roles (viewer, planner,
+  back office, approver) get 403, and the menu item is hidden from them.
+- **Masking in lists.** ID numbers show only their last 4 digits and
+  phone numbers their last 3 in the beneficiary list and the BDM
+  approvals, issued-stock, progress-duplicate, payments and
+  reconciliation pages. An admin or manager can click **(show full)**,
+  and that is logged. Searching by full ID number still works.
+  Single-record views and exports show full values.
+- **Access log.** `pii_access_log` (append-only) records each of these,
+  with who, page, IP and the filter used:
+  - viewing a full beneficiary record
+  - printing one
+  - opening a photo or signature
+  - unmasking a list
+  - every export containing personal information (beneficiary, BDM
+    installations/approvals/issued stock, payments, exception and
+    cleansing reports)
+  - every erasure
+
+  View it under Admin > Audit Trail > *Personal-information access*.
+- **Consent.** The application form shows a privacy notice (purpose,
+  sharing, retention, rights, Information Officer). The capturer must
+  tick that the applicant consents before saving.
+  `popia_consent_at` / `popia_consent_by` record it. Imported or older
+  applications without consent are asked for it the first time they are
+  edited.
+- **Retention and erasure.**
+  - Admin > Privacy (POPIA) sets how many months after capture personal
+    information is kept (default 60). It anonymises every application
+    past that period, after the count is typed to confirm.
+  - A super admin can erase one applicant's information from their
+    application page, with a reason, e.g. after a deletion or objection
+    request.
+  - **What is erased:** name, ID number, contact details, address
+    fields, GPS, race, disability, employer, supporting-document
+    references, the original import row, and the photo and signature
+    files.
+  - **What is kept:** reference, area, household and income figures,
+    declarations, and grant and installation fields.
+  - **The audit trail is scrubbed too.** The earlier audit entries for
+    that application are replaced with an "erased" marker, the only
+    change the audit log's guard triggers allow. One value-free audit
+    row records who anonymised it and why. Anonymised applications can't
+    be edited.
+- **Not covered by retention:** the BDM installation, approvals and
+  issued-stock registers. Their ID numbers are masked and exports are
+  logged, but they are removed only through *Delete imported data*.
+
 ## Documentation (Training Manual, Enterprise & Security Architecture)
 
 Three reference documents under **Administration → Documentation**

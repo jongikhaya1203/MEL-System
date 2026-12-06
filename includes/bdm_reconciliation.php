@@ -130,9 +130,9 @@ function bdm_recon_describe(string $stage, array $recs): string
     $s = match ($stage) {
         'procured' => 'Phase ' . $r['phase'] . ($r['source_org'] ? ' by ' . $r['source_org'] : '') . ($r['supplier'] ? ', ' . $r['supplier'] : '') . ($r['source_file'] ? ' (' . $r['source_file'] . ')' : ''),
         'issued' => 'Phase ' . $r['phase'] . ($r['distribution_number'] ? ', ' . $r['distribution_number'] : '') . ($r['issue_date'] ? ' on ' . format_date($r['issue_date']) : '')
-            . ($r['installer_name'] ? ' to ' . $r['installer_name'] : '') . ($r['id_number'] ? ' · ID ' . $r['id_number'] : '')
+            . ($r['installer_name'] ? ' to ' . $r['installer_name'] : '') . ($r['id_number'] ? ' · ID ' . (function_exists('pii_id') ? pii_id($r['id_number']) : $r['id_number']) : '')
             . ($r['install_status'] === 'installed' ? ' · reported installed' : ' · reported not installed') . ($r['source_org'] ? ' (' . $r['source_org'] . ')' : ''),
-        'installed' => 'Phase ' . $r['phase'] . ($r['full_name'] !== '' ? ', ' . $r['full_name'] : '') . ($r['id_number'] ? ' · ID ' . $r['id_number'] : '')
+        'installed' => 'Phase ' . $r['phase'] . ($r['full_name'] !== '' ? ', ' . $r['full_name'] : '') . ($r['id_number'] ? ' · ID ' . (function_exists('pii_id') ? pii_id($r['id_number']) : $r['id_number']) : '')
             . ($r['installed_on'] ? ' on ' . format_date($r['installed_on']) : '') . ($r['local_municipality'] || $r['province'] ? ' · ' . implode(', ', array_filter([$r['local_municipality'], $r['province']])) : '')
             . ($r['agency'] ? ' (' . $r['agency'] . ')' : ''),
     };

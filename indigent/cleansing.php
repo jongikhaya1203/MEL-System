@@ -53,6 +53,8 @@ if (($_GET['download'] ?? '') === 'csv') {
     $sql = "SELECT r.batch_id, r.source_row_no, r.issues, r.data, r.resolved_at FROM indigent_import_rows r WHERE r.status = 'cleansing'"
         . ($batchId > 0 ? ' AND r.batch_id = ' . $batchId : '') . ' ORDER BY r.id';
     $stmt = $pdo->query($sql);
+    require_once __DIR__ . '/../includes/privacy.php';
+    pii_log($pdo, 'export', 'indigent_import_rows', null, null, 'awaiting cleansing · ' . http_build_query($_GET));
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="indigent_awaiting_cleansing_' . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');

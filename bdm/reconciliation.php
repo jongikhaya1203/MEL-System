@@ -10,6 +10,7 @@ require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_reconciliation.php';
+require_once __DIR__ . '/../includes/privacy.php';
 require_role(['admin', 'manager']);
 
 $TYPES = bdm_recon_types();

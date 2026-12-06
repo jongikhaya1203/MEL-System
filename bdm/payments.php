@@ -21,7 +21,9 @@ require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_approvals.php';
 require_once __DIR__ . '/../includes/bdm_payments.php';
+require_once __DIR__ . '/../includes/privacy.php';
 require_role(['admin', 'manager']);
+pii_revealed($pdo, 'bdm_installations');
 
 $user = current_user();
 $uid = (int)$user['id'];
@@ -175,6 +177,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 // --- CSV exports --------------------------------------------------------------------------
 if (isset($_GET['export_run'])) {
+    pii_log($pdo, 'export', 'bdm_installations', null, null, 'payment run #' . (int)$_GET['export_run']);
     $run =$pdo->prepare('SELECT r.*, u.full_name actor FROM bdm_payment_runs r LEFT JOIN users u ON u.id = r.actor_id WHERE r.id = ?');
     $run->execute([(int)$_GET['export_run']]);
     if (!$run = $run->fetch()) {
@@ -198,6 +201,7 @@ if (isset($_GET['export_run'])) {
     exit;
 }
 if (isset($_GET['export'])) {
+    pii_log($pdo, 'export', 'bdm_installations', null, null, 'USAASA payments · ' . http_build_query($_GET));
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="bdm_usaasa_payments_' . ($phaseParam ?? 'all') . ($status ? "_$status" : '') . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
@@ -422,13 +426,13 @@ tr.is-active td { background: var(--gray-bg); }
             you can't mark as paid an installation you approved yourself; marking paid, undoing and overriding need a note. Every action is kept in the payment history below.</p>
         <div class="table-wrap">
         <table>
-            <thead><tr><th></th><th>Phase</th><th>Beneficiary</th><th>STB serial</th><th>Location</th><th>Completed</th><th>Payment status</th><th>Approved for payment</th><th>Paid</th></tr></thead>
+            <thead><tr><th></th><th>Phase</th><th>Beneficiary<?= pii_reveal_toggle() ?></th><th>STB serial</th><th>Location</th><th>Completed</th><th>Payment status</th><th>Approved for payment</th><th>Paid</th></tr></thead>
             <tbody>
             <?php foreach ($rows as $r): [$sl, $sb, $si] = PAY_STATUSES[$r['payment_status']]; ?>
                 <tr>
                     <td><input type="checkbox" name="ids[]" value="<?= (int)$r['id'] ?>" class="rowCheck" style="width:auto;" aria-label="Select <?= e($r['full_name']) ?>"></td>
                     <td><?= e(bdm_appr_phase_label((int)$r['phase'])) ?></td>
-                    <td><?= e($r['full_name']) ?><div class="hint">ID <?= e($r['id_number'] ?? '—') ?></div></td>
+                    <td><?= e($r['full_name']) ?><div class="hint">ID <?= $r['id_number'] ? e(pii_id($r['id_number'])) : '—' ?></div></td>
                     <td style="font-family:Consolas,monospace;"><?= e($r['serial_number'] ?? '—') ?></td>
                     <td><?= e(implode(', ', array_filter([$r['local_municipality'], $r['province']]))) ?: '<span class="hint">—</span>' ?></td>
                     <td><?= $r['installed_on'] ? e(format_date($r['installed_on'])) : '<span class="hint">—</span>' ?></td>

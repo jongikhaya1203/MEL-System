@@ -11,6 +11,8 @@ require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_approvals.php'; // also loads bdm_progress.php; BDM_AGENCIES
 require_role(['admin', 'manager']);
+require_once __DIR__ . '/../includes/privacy.php';
+pii_revealed($pdo, 'bdm_installations');
 
 // Phase tabs: Phase 1-4 and Baseline (installations from before the phases, approved from Baseline
 // approvals files; stored as phase 0). Here 5 stands for the Baseline tab, ?phase=baseline in links.
@@ -46,6 +48,7 @@ $csvFields = ['phase' => 'Phase', 'agency' => 'Agency', 'reference_number' => 'R
 if (($_GET['export'] ?? '') !== '') {
     $isDup = $_GET['export'] === 'dup' && $dup;
     $name = $isDup ? "bdm_duplicate_{$dup}_" : 'bdm_installations_';
+    pii_log($pdo, 'export', 'bdm_installations');
     header('Content-Type: text/csv; charset=utf-8');
     $areaSlug = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower(trim(($agency === 'none' ? 'no-agency' : $agency) . ' ' . ($area['local'] ?: $area['district'] ?: $area['province'])))), '-');
     header('Content-Disposition: attachment; filename="' . $name . ($phase ? ($phase === PR_BASELINE_TAB ? 'baseline_' : "phase{$phase}_") : 'all_') . ($areaSlug ? $areaSlug . '_' : '') . date('Ymd') . '.csv"');
@@ -339,19 +342,19 @@ BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNE
     <?php foreach ($groups as $g): $recs = $records[$g['k']] ?? []; ?>
         <div class="dup-group">
             <div class="dup-group-head">
-                <strong><?= e($recs[0][$field] ?? $g['k']) ?></strong>
+                <strong><?= e($field === 'id_number' ? pii_id($recs[0][$field] ?? $g['k']) : ($recs[0][$field] ?? $g['k'])) ?></strong>
                 <span class="badge badge-overdue"><?= (int)$g['n'] ?> installations</span>
                 <span class="hint"><?= e(implode(', ', array_map(fn($p) => bdm_appr_phase_label((int)$p), explode(',', $g['phases'])))) ?><?= strpos($g['phases'], ',') !== false ? ' — spans phases' : '' ?></span>
             </div>
             <div class="table-wrap">
             <table>
-                <thead><tr><th>Phase</th><th>Beneficiary</th><th>ID number</th><th>Serial number</th><th>Address</th><th>Invoice</th><th>Installed</th><th>Installer / company · agency</th></tr></thead>
+                <thead><tr><th>Phase</th><th>Beneficiary</th><th>ID number<?= pii_reveal_toggle() ?></th><th>Serial number</th><th>Address</th><th>Invoice</th><th>Installed</th><th>Installer / company · agency</th></tr></thead>
                 <tbody>
                 <?php foreach ($recs as $r): ?>
                     <tr<?= isset($inScope[$r['id']]) ? ' class="dup-hit" title="In the selected phase / area"' : '' ?>>
                         <td><?= (int)$r['phase'] === BDM_APPR_BASELINE ? 'Baseline' : (int)$r['phase'] ?></td>
                         <td><?= e($r['full_name']) ?><?php if ($r['application_id']): ?><div class="hint"><a href="<?= APP_BASE_URL ?>/indigent/view.php?id=<?= (int)$r['application_id'] ?>">Application</a></div><?php endif; ?></td>
-                        <td><?= e($r['id_number'] ?? '') ?></td>
+                        <td><?= e(pii_id($r['id_number'])) ?></td>
                         <td><?= e($r['serial_number'] ?? '') ?></td>
                         <td><?= e($r['address'] ?? '') ?><?php if ($r['local_municipality'] || $r['province']): ?><div class="hint"><?= e(implode(', ', array_filter([$r['local_municipality'], $r['province']]))) ?></div><?php endif; ?></td>
                         <td><?= e($r['invoice_number'] ?? '') ?><?php if ($r['invoice_amount'] !== null): ?><div class="hint"><?= e($money($r['invoice_amount'])) ?></div><?php endif; ?></td>

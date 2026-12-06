@@ -11,6 +11,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/audit_trail.php';
+require_once __DIR__ . '/../includes/privacy.php';
 require_super_admin();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'install') {
@@ -23,6 +24,104 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'insta
         flash('error', 'Could not install the audit triggers: ' . $ex->getMessage() . ' — the database user needs the TRIGGER privilege.');
     }
     redirect('/reports/audit_trail.php');
+}
+
+// --- Personal-information access log (?log=pii; includes/privacy.php) ------------------------
+if (($_GET['log'] ?? '') === 'pii') {
+    $piiActions = ['view' => 'Viewed full record', 'print' => 'Printed', 'file' => 'Opened photo / signature', 'reveal' => 'Unmasked a list', 'export' => 'Exported', 'erase' => 'Erased'];
+    $pa = isset($piiActions[$_GET['pii_action'] ?? '']) ? $_GET['pii_action'] : '';
+    $pu = (int)($_GET['user'] ?? 0);
+    $pf = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['from'] ?? '') ? $_GET['from'] : '';
+    $pt = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['to'] ?? '') ? $_GET['to'] : '';
+    $w = [];
+    $wp = [];
+    foreach ([['l.action = ?', $pa], ['l.user_id = ?', $pu ?: ''], ['l.created_at >= ?', $pf ? "$pf 00:00:00" : ''], ['l.created_at <= ?', $pt ? "$pt 23:59:59" : '']] as [$cond, $val]) {
+        if ($val !== '') {
+            $w[] = $cond;
+            $wp[] = $val;
+        }
+    }
+    $wSql = $w ? 'WHERE ' . implode(' AND ', $w) : '';
+    $pqs = fn(array $extra = []) => '?' . http_build_query(array_filter(array_merge(['log' => 'pii', 'pii_action' => $pa ?: null, 'user' => $pu ?: null,
+        'from' => $pf ?: null, 'to' => $pt ?: null], $extra), fn($v) => $v !== null && $v !== ''));
+    $sel = "SELECT l.*, u.full_name FROM pii_access_log l LEFT JOIN users u ON u.id = l.user_id $wSql";
+    if (isset($_GET['export'])) {
+        header('Content-Type: text/csv; charset=utf-8');
+        header('Content-Disposition: attachment; filename="pii_access_log_' . date('Ymd_His') . '.csv"');
+        $out = fopen('php://output', 'w');
+        fwrite($out, "\xEF\xBB\xBF");
+        fputcsv($out, ['When', 'User', 'Action', 'Data', 'Record', 'Records', 'Detail', 'Page', 'IP address']);
+        $s = $pdo->prepare("$sel ORDER BY l.id DESC");
+        $s->execute($wp);
+        while ($r = $s->fetch()) {
+            fputcsv($out, [$r['created_at'], $r['full_name'] ?? 'Unknown', $piiActions[$r['action']] ?? $r['action'], $r['subject'], $r['record_id'], $r['record_count'], $r['detail'], $r['request'], $r['ip_address']]);
+        }
+        exit;
+    }
+    $c = $pdo->prepare("SELECT COUNT(*) FROM pii_access_log l $wSql");
+    $c->execute($wp);
+    $ptotal = (int)$c->fetchColumn();
+    $ppages = max(1, (int)ceil($ptotal / 50));
+    $ppage = min($ppages, max(1, (int)($_GET['page'] ?? 1)));
+    $s = $pdo->prepare("$sel ORDER BY l.id DESC LIMIT 50 OFFSET " . (($ppage - 1) * 50));
+    $s->execute($wp);
+    $prows = $s->fetchAll();
+    $users = $pdo->query('SELECT id, full_name FROM users ORDER BY full_name')->fetchAll(PDO::FETCH_KEY_PAIR);
+
+    $pageTitle = 'Audit Trail';
+    include __DIR__ . '/../includes/header.php';
+    ?>
+    <div class="page-header">
+        <div>
+            <h1>Audit Trail — personal-information access</h1>
+            <p class="subtitle">Every view of a full beneficiary record, print, photo or signature opened, list unmasked, export and erasure</p>
+        </div>
+        <div class="actions-row" style="margin:0;">
+            <a class="btn btn-secondary" href="<?= e($pqs(['export' => 1])) ?>">Export (CSV)</a>
+            <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/reports/audit_trail.php">Data changes</a>
+        </div>
+    </div>
+    <div class="card">
+        <form method="get" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:12px;">
+            <input type="hidden" name="log" value="pii">
+            <div class="field" style="margin:0;"><label for="pii_action">Action</label><select id="pii_action" name="pii_action"><option value="">All</option>
+                <?php foreach ($piiActions as $k => $l): ?><option value="<?= $k ?>" <?= $pa === $k ? 'selected' : '' ?>><?= e($l) ?></option><?php endforeach; ?></select></div>
+            <div class="field" style="margin:0;"><label for="user">User</label><select id="user" name="user"><option value="">Anyone</option>
+                <?php foreach ($users as $id => $name): ?><option value="<?= (int)$id ?>" <?= $pu === (int)$id ? 'selected' : '' ?>><?= e($name) ?></option><?php endforeach; ?></select></div>
+            <div class="field" style="margin:0;"><label for="from">From</label><input type="date" id="from" name="from" value="<?= e($pf) ?>"></div>
+            <div class="field" style="margin:0;"><label for="to">To</label><input type="date" id="to" name="to" value="<?= e($pt) ?>"></div>
+            <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+        </form>
+        <?php if (!$prows): ?>
+            <p class="hint">No access recorded for these filters.</p>
+        <?php else: ?>
+        <div class="table-wrap"><table>
+            <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Data</th><th class="num">Records</th><th>Detail</th></tr></thead>
+            <tbody>
+            <?php foreach ($prows as $r): ?>
+                <tr>
+                    <td><?= e(format_datetime($r['created_at'])) ?></td>
+                    <td><?= e($r['full_name'] ?? 'Unknown') ?><div class="hint"><?= e((string)$r['request']) ?><?= $r['ip_address'] ? ' · ' . e($r['ip_address']) : '' ?></div></td>
+                    <td><?= e($piiActions[$r['action']] ?? $r['action']) ?></td>
+                    <td><?= e(audit_table_label($r['subject'])) ?><?php if ($r['record_id'] && $r['subject'] === 'indigent_applications'): ?> <a href="<?= APP_BASE_URL ?>/indigent/view.php?id=<?= (int)$r['record_id'] ?>">#<?= (int)$r['record_id'] ?></a><?php elseif ($r['record_id']): ?> #<?= (int)$r['record_id'] ?><?php endif; ?></td>
+                    <td class="num"><?= $r['record_count'] !== null ? number_format((int)$r['record_count']) : '<span class="hint">—</span>' ?></td>
+                    <td style="word-break:break-word;"><?= e((string)$r['detail']) ?></td>
+                </tr>
+            <?php endforeach; ?>
+            </tbody>
+        </table></div>
+        <?php if ($ppages > 1): ?>
+            <div style="display:flex; gap:8px; align-items:center; margin-top:10px;">
+                <?php if ($ppage > 1): ?><a class="btn btn-secondary btn-sm" href="<?= e($pqs(['page' => $ppage - 1])) ?>">&larr; Previous</a><?php endif; ?>
+                <span class="hint">Page <?= $ppage ?> of <?= $ppages ?> (<?= number_format($ptotal) ?> entries)</span>
+                <?php if ($ppage < $ppages): ?><a class="btn btn-secondary btn-sm" href="<?= e($pqs(['page' => $ppage + 1])) ?>">Next &rarr;</a><?php endif; ?>
+            </div>
+        <?php endif; ?>
+        <?php endif; ?>
+    </div>
+    <?php
+    include __DIR__ . '/../includes/footer.php';
+    exit;
 }
 
 // --- Filters ---------------------------------------------------------------------------
@@ -127,7 +226,10 @@ include __DIR__ . '/../includes/header.php';
         <h1>Audit Trail</h1>
         <p class="subtitle">Super admin only — every create, change and delete: who, when, from where, and the old and new values</p>
     </div>
-    <a class="btn btn-secondary" href="<?= e($qs(['export' => 1])) ?>">Export (CSV)</a>
+    <div class="actions-row" style="margin:0;">
+        <a class="btn btn-secondary" href="<?= e($qs(['export' => 1])) ?>">Export (CSV)</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/reports/audit_trail.php?log=pii">Personal-information access</a>
+    </div>
 </div>
 
 <?php if (!$status['ok']): ?>

@@ -12,6 +12,8 @@ require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_issued.php';
 require_role(['admin', 'manager']);
+require_once __DIR__ . '/../includes/privacy.php';
+pii_revealed($pdo, 'bdm_issued_rows');
 
 $user = current_user();
 $id = (int)($_GET['id'] ?? 0);
@@ -87,6 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $DECISIONS = ['pending' => 'Not decided', 'added' => 'Added to baseline (clean)', 'approved' => 'Approved into baseline', 'rejected' => 'Rejected'];
 $FIELDS = ['distribution_number', 'issue_raw', 'id_number', 'installer_name', 'stb_serial', 'dish_serial', 'box_type', 'source_file', 'stb_supplier', 'antenna_supplier'];
 if (isset($_GET['export'])) {
+    pii_log($pdo, 'export', 'bdm_issued_rows', null, null, "batch=$id · " . http_build_query($_GET));
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="bdm_issued_' . $id . '_' . $show . ($check ? '_' . $check : '') . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
@@ -249,7 +252,7 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
         <div class="table-wrap">
         <table class="appr-table">
-            <thead><tr><th></th><th>Row</th><th>Result</th><th>Distribution / issued</th><th>Beneficiary ID / installer</th><th>Serials</th><th>Box type</th><th>Suppliers</th><th>Source file</th><th>Issues</th><th>Decision</th></tr></thead>
+            <thead><tr><th></th><th>Row</th><th>Result</th><th>Distribution / issued</th><th>Beneficiary ID<?= pii_reveal_toggle() ?> / installer</th><th>Serials</th><th>Box type</th><th>Suppliers</th><th>Source file</th><th>Issues</th><th>Decision</th></tr></thead>
             <tbody>
             <?php foreach ($rows as $r): $state = bdm_iss_row_state($r); $issues = bdm_iss_issues($r); ?>
                 <tr class="row-flag-<?= $state ?>">
@@ -258,7 +261,7 @@ include __DIR__ . '/../includes/header.php';
                     <td><?= $state === 'clean' ? '<span class="badge badge-closed">&#10003; Clean</span>' : ($state === 'exception' ? '<span class="badge badge-overdue">&#9888; Exception</span>' : '<span class="badge badge-progress">&#9888; Duplicate</span>') ?>
                         <?php if ($state === 'exception' && ($r['dup_file'] || $r['dup_base'])): ?><div style="margin-top:3px;"><span class="badge badge-progress">&#9888; Duplicate</span></div><?php endif; ?></td>
                     <td><strong><?= e($r['distribution_number'] ?? '—') ?></strong><div class="hint"><?= $r['issue_date'] ? e(format_date($r['issue_date'])) : e($r['issue_raw'] ?? '—') ?></div></td>
-                    <td><?= e($r['id_number'] ?? '—') ?><div class="hint"><?= e($r['installer_name'] ?? '') ?></div></td>
+                    <td><?= $r['id_number'] ? e(pii_id($r['id_number'])) : '—' ?><div class="hint"><?= e($r['installer_name'] ?? '') ?></div></td>
                     <td class="stack"><div><span>STB</span><?= e($r['stb_serial'] ?? '—') ?></div><div><span>Dish</span><?= e($r['dish_serial'] ?? '—') ?></div></td>
                     <td><?= e($r['box_type'] ?? '—') ?></td>
                     <td class="stack"><div><span>STB</span><?= e($r['stb_supplier'] ?? '—') ?></div><div><span>Antenna</span><?= e($r['antenna_supplier'] ?? '—') ?></div></td>

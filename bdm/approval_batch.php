@@ -11,6 +11,8 @@ require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_approvals.php';
 require_role(['admin', 'manager']);
+require_once __DIR__ . '/../includes/privacy.php';
+pii_revealed($pdo, 'bdm_approval_rows');
 
 $user = current_user();
 $id = (int)($_GET['id'] ?? 0);
@@ -82,6 +84,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // --- CSV export (exception report) --------------------------------------------
 $DECISIONS = ['pending' => 'Not decided', 'added' => 'Added to baseline (clean)', 'approved' => 'Approved into baseline', 'rejected' => 'Rejected'];
 if (isset($_GET['export'])) {
+    pii_log($pdo, 'export', 'bdm_approval_rows', null, null, "batch=$id · " . http_build_query($_GET));
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="bdm_approvals_' . $id . '_' . $show . ($check ? '_' . $check : '') . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
@@ -249,7 +252,7 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
         <div class="table-wrap">
         <table class="appr-table">
-            <thead><tr><th></th><th>Row</th><th>Result</th><th>Phase</th><th>Beneficiary</th><th>Address</th><th>Devices</th><th>Dates</th><th>Installer / task</th><th>Issues</th><th>Decision</th></tr></thead>
+            <thead><tr><th></th><th>Row</th><th>Result</th><th>Phase</th><th>Beneficiary<?= pii_reveal_toggle() ?></th><th>Address</th><th>Devices</th><th>Dates</th><th>Installer / task</th><th>Issues</th><th>Decision</th></tr></thead>
             <tbody>
             <?php foreach ($rows as $r): $state = bdm_appr_row_state($r); $issues = bdm_appr_issues($r); ?>
                 <tr class="row-flag-<?= $state ?>">
@@ -259,7 +262,7 @@ include __DIR__ . '/../includes/header.php';
                         <?php if ($state === 'exception' && ($r['dup_file'] || $r['dup_base'])): ?><div style="margin-top:3px;"><span class="badge badge-progress">&#9888; Duplicate</span></div><?php endif; ?></td>
                     <td><?= $r['phase'] === null ? '<span class="hint">' . e($r['phase_raw'] ?? '—') . '</span>' : ((int)$r['phase'] === BDM_APPR_BASELINE ? 'Baseline' : (int)$r['phase']) ?></td>
                     <td><strong><?= e(trim(($r['initials'] ?? '') . ' ' . ($r['beneficiary_name'] ?? ''))) ?: '<span class="hint">—</span>' ?></strong>
-                        <div class="hint">ID <?= e($r['id_number'] ?? '—') ?></div><div class="hint"><?= e($r['contact_number'] ?? '') ?></div></td>
+                        <div class="hint">ID <?= $r['id_number'] ? e(pii_id($r['id_number'])) : '—' ?></div><div class="hint"><?= e(pii_phone($r['contact_number'])) ?></div></td>
                     <td style="min-width:160px;"><?= e($r['address'] ?? '') ?></td>
                     <td class="stack">
                         <div><span>STB</span><?= e($r['stb_serial'] ?? '—') ?></div>

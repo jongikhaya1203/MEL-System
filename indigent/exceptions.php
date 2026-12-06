@@ -83,6 +83,8 @@ if (($_GET['download'] ?? '') === 'csv') {
     $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
     $stmt = $pdo->prepare("SELECT r.batch_id, r.source_row_no, r.issues, r.data FROM indigent_import_rows r WHERE $where ORDER BY r.id");
     $stmt->execute($params);
+    require_once __DIR__ . '/../includes/privacy.php';
+    pii_log($pdo, 'export', 'indigent_import_rows', null, null, 'exception report · ' . http_build_query($_GET));
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="indigent_exception_report_' . ($batchId ? "batch{$batchId}_" : '') . date('Y-m-d') . '.csv"');
     $out = fopen('php://output', 'w');

@@ -44,6 +44,8 @@ $srcSql = $src ? 'source_org = ' . $pdo->quote($src) : '';
 $where = array_filter([$fSql, $status ? 'install_status = ' . $pdo->quote($status) : '', $srcSql]);
 $scopeSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
 if (($_GET['export'] ?? '') === 'baseline') {
+    require_once __DIR__ . '/../includes/privacy.php';
+    pii_log($pdo, 'export', 'bdm_issued');
     header('Content-Type: text/csv; charset=utf-8');
     header('Content-Disposition: attachment; filename="bdm_issued_stock_' . ($status ? $status . '_' : '') . ($fPhase === null ? 'all' : ($fPhase === BDM_ISS_BASELINE ? 'baseline' : "phase$fPhase")) . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');

@@ -2030,6 +2030,38 @@ CREATE TABLE IF NOT EXISTS data_audit_log (
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------
+-- POPIA (includes/privacy.php, Admin > Privacy (POPIA)).
+-- pii_access_log: every view of a full beneficiary record, print, photo/
+-- signature open, unmasking of ID/phone numbers in a list, export of personal
+-- information, and erasure. Append-only (triggers from includes/audit_trail.php).
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS pii_access_log (
+    id            BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id       INT          NULL,
+    action        VARCHAR(20)  NOT NULL,
+    subject       VARCHAR(64)  NOT NULL,
+    record_id     INT          NULL,
+    record_count  INT          NULL,
+    detail        VARCHAR(500) NULL,
+    request       VARCHAR(255) NULL,
+    ip_address    VARCHAR(45)  NULL,
+    created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_pii_created (created_at),
+    KEY idx_pii_user (user_id, created_at),
+    KEY idx_pii_record (subject, record_id)
+) ENGINE=InnoDB;
+-- Consent to processing, witnessed by the capturer on the application form. NULL = not recorded
+-- (e.g. imported from a registry, where consent was obtained by the source system).
+ALTER TABLE indigent_applications ADD COLUMN IF NOT EXISTS popia_consent_at DATETIME NULL;
+ALTER TABLE indigent_applications ADD COLUMN IF NOT EXISTS popia_consent_by INT NULL;
+-- Set when the personal information was erased (retention period ended, or the person asked).
+ALTER TABLE indigent_applications ADD COLUMN IF NOT EXISTS anonymised_at DATETIME NULL;
+ALTER TABLE indigent_applications ADD COLUMN IF NOT EXISTS anonymised_by INT NULL;
+ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_retention (anonymised_at, captured_at);
+-- How long beneficiary personal information is kept, in months from capture (default 60 when NULL).
+ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS pii_retention_months SMALLINT NULL;
+
+-- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------
 INSERT INTO users (username, password_hash, full_name, email, role)

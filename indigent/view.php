@@ -3,13 +3,16 @@ require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_login();
+require_once __DIR__ . '/../includes/privacy.php';
+require_pii_access();
 
 $id = (int)($_GET['id'] ?? 0);
 $stmt = $pdo->prepare(
-    "SELECT a.*, u.full_name AS captured_by_name
+    "SELECT a.*, u.full_name AS captured_by_name, cu.full_name AS consent_by_name, au.full_name AS anonymised_by_name
      FROM indigent_applications a
      JOIN users u ON u.id = a.captured_by
+     LEFT JOIN users cu ON cu.id = a.popia_consent_by
+     LEFT JOIN users au ON au.id = a.anonymised_by
      WHERE a.id = ?"
 );
 $stmt->execute([$id]);
@@ -20,7 +23,10 @@ if (!$app) {
     redirect('/indigent/list.php');
 }
 
-$canManage = in_array(current_user()['role'], ['admin', 'manager', 'field_worker', 'indigent_capturer'], true);
+pii_log($pdo, 'view', 'indigent_applications', $id, 1);
+
+$anonymised = !empty($app['anonymised_at']);
+$canManage = !$anonymised && in_array(current_user()['role'], ['admin', 'manager', 'field_worker', 'indigent_capturer'], true);
 $canDelete = is_super_admin();
 $idCheck = validate_sa_id_number((string)$app['id_number']);
 
@@ -54,6 +60,11 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
     </div>
 </div>
+
+<?php if ($anonymised): ?>
+    <div class="alert alert-warning"><strong>Personal information erased</strong> on <?= e(format_datetime($app['anonymised_at'])) ?> by <?= e($app['anonymised_by_name'] ?? 'Unknown user') ?>
+        (POPIA). The applicant's name, ID number, contact details, address, GPS, photo and signature were removed; the household, area and programme figures are kept for reporting.</div>
+<?php endif; ?>
 
 <?php if (!empty($app['data_issues'])): ?>
     <div class="alert alert-warning"><strong>Data gaps (accepted as is on import):</strong> <?= e($app['data_issues']) ?></div>
@@ -138,6 +149,10 @@ include __DIR__ . '/../includes/header.php';
                 <span class="hint">No signature on file.</span>
             <?php endif; ?>
         </dd>
+        <dt>POPIA consent</dt>
+        <dd><?= $app['popia_consent_at']
+                ? 'Given ' . e(format_datetime($app['popia_consent_at'])) . ', witnessed by ' . e($app['consent_by_name'] ?? 'Unknown user')
+                : '<span class="hint">Not recorded' . (!empty($app['import_batch_id']) || !empty($app['import_log_id']) ? ' — imported; consent was obtained by the source system' : '') . '. It is recorded the next time the application is edited.</span>' ?></dd>
     </dl>
 </div>
 
@@ -154,6 +169,21 @@ include __DIR__ . '/../includes/header.php';
 <?php endif; ?>
 
 <p class="hint">Captured by <?= e($app['captured_by_name']) ?> on <?= format_datetime($app['captured_at']) ?><?= $app['updated_at'] !== $app['captured_at'] ? ', last updated ' . format_datetime($app['updated_at']) : '' ?>.</p>
+
+<?php if (is_super_admin() && !$anonymised): ?>
+<div class="card">
+    <h2>Erase personal information (POPIA)</h2>
+    <p class="hint" style="margin-top:0;">For a data subject's request to delete or object, or when the application is no longer needed. Removes the name, ID number,
+        contact details, address, GPS, photo and signature, including their earlier values in the audit trail. The household, area and programme figures stay for reporting.
+        This can't be undone.</p>
+    <form method="post" action="<?= APP_BASE_URL ?>/indigent/erase.php" onsubmit="return confirm('Erase this applicant\'s personal information permanently?');">
+        <?= csrf_field() ?>
+        <input type="hidden" name="id" value="<?= $id ?>">
+        <div class="field"><label for="erase_reason">Reason (e.g. request reference)</label><input type="text" id="erase_reason" name="reason" required minlength="5" maxlength="255"></div>
+        <button type="submit" class="btn btn-danger">Erase personal information</button>
+    </form>
+</div>
+<?php endif; ?>
 
 <p><a href="<?= APP_BASE_URL ?>/indigent/list.php">&larr; Back to applications</a></p>
 

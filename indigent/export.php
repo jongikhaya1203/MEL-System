@@ -27,8 +27,9 @@ if ($isBatchRequest && !$batchIds) {
 // filtered list is bulk PII export and stays admin/manager only, same as
 // the "Import & export" card on the list page that links here.
 $targetCount = $batchIds ? count($batchIds) : ($singleId ? 1 : null);
+require_once __DIR__ . '/../includes/privacy.php';
 if ($targetCount === 1) {
-    require_login();
+    require_pii_access();
 } else {
     require_role(['admin', 'manager']);
 }
@@ -85,6 +86,7 @@ if (!$singleId && !$batchIds) {
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $rows = ($singleId || $batchIds) ? $stmt->fetchAll() : $stmt;
+pii_log($pdo, 'export', 'indigent_applications', $singleId ?: null, is_array($rows) ? count($rows) : $stmt->rowCount(), "format=$format · " . http_build_query($_GET));
 
 $headers = [
     'Reference', 'First Name', 'Surname', 'ID Number', 'ID Capture Method', 'Latitude', 'Longitude',

@@ -4,7 +4,9 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/indigent_registry.php';
-require_login();
+require_once __DIR__ . '/../includes/privacy.php';
+require_pii_access();
+pii_revealed($pdo, 'indigent_applications'); // logs it when an admin/manager unmasks the ID numbers
 
 $province = $_GET['province'] ?? '';
 $search = trim($_GET['q'] ?? '');
@@ -165,7 +167,7 @@ include __DIR__ . '/../includes/header.php';
         <thead>
         <tr>
             <?php if ($canManageData): ?><th><input type="checkbox" id="selectAllApps" title="Select all"></th><?php endif; ?>
-            <th>Reference</th><th>Name</th><th>ID number</th><th>Province</th><th>Local Municipality</th>
+            <th>Reference</th><th>Name</th><th>ID number<?= pii_reveal_toggle() ?></th><th>Province</th><th>Local Municipality</th>
             <th>Village</th><th>Income</th><th>TV</th><th>Captured</th><th></th>
         </tr>
         </thead>
@@ -175,7 +177,7 @@ include __DIR__ . '/../includes/header.php';
                 <?php if ($canManageData): ?><td><input type="checkbox" class="app-checkbox" value="<?= (int)$a['id'] ?>"></td><?php endif; ?>
                 <td><?= e($a['reference_code']) ?><?php if ($a['data_issues']): ?> <span class="badge badge-progress" title="<?= e($a['data_issues']) ?>">Data gaps</span><?php endif; ?></td>
                 <td><?= e($a['first_name']) ?> <?= e($a['surname']) ?></td>
-                <td><?= e($a['id_number']) ?></td>
+                <td style="font-variant-numeric:tabular-nums;"><?= e(pii_id($a['id_number'])) ?></td>
                 <td><?= e($a['province']) ?></td>
                 <td><?= e($a['local_municipality']) ?></td>
                 <td><?= e($a['village_name']) ?></td>

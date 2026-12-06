@@ -2,7 +2,8 @@
 require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_login();
+require_once __DIR__ . '/../includes/privacy.php';
+require_pii_access();
 
 $province = $_GET['province'] ?? '';
 $search = trim($_GET['q'] ?? '');
@@ -60,6 +61,7 @@ if (!$singleId && !$batchIds) {
 $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $rows = $stmt->fetchAll();
+pii_log($pdo, 'print', 'indigent_applications', $singleId ?: null, count($rows));
 $truncated = count($rows) > $printCap;
 $rows = array_slice($rows, 0, $printCap);
 
