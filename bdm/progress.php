@@ -12,7 +12,14 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/bdm_approvals.php'; // also loads bdm_progress.php; BDM_AGENCIES
 require_role(['admin', 'manager']);
 
-$phase = isset(BDM_PHASES[(int)($_GET['phase'] ?? 0)]) ? (int)$_GET['phase'] : 0;
+// Phase tabs: Phase 1-4 and Baseline (installations from before the phases, approved from Baseline
+// approvals files; stored as phase 0). Here 5 stands for the Baseline tab, ?phase=baseline in links.
+const PR_BASELINE_TAB = 5;
+$PHASE_TABS = BDM_PHASES + [PR_BASELINE_TAB => 'Baseline'];
+$phaseGet = (string)($_GET['phase'] ?? '');
+$phase = $phaseGet === 'baseline' ? PR_BASELINE_TAB : (isset(BDM_PHASES[(int)$phaseGet]) ? (int)$phaseGet : 0);
+$dbPhase = $phase === PR_BASELINE_TAB ? BDM_APPR_BASELINE : $phase;
+$phaseParam = fn($p) => $p === PR_BASELINE_TAB ? 'baseline' : ($p ?: null);
 $checks = bdm_dup_checks();
 $dup = isset($checks[$_GET['dup'] ?? '']) ? $_GET['dup'] : '';
 $area = bdm_area_from_request($_GET);
@@ -21,9 +28,9 @@ $areaLabel = bdm_area_label($area);
 $agency = in_array($_GET['agency'] ?? '', BDM_AGENCIES, true) || ($_GET['agency'] ?? '') === 'none' ? $_GET['agency'] : '';
 $agencyLabel = $agency === 'none' ? 'No agency recorded' : $agency;
 $areaSql = bdm_area_condition($pdo, $area) . ($agency === 'none' ? ' AND agency IS NULL' : ($agency ? ' AND agency = ' . $pdo->quote($agency) : ''));
-$scope = ($phase ? "phase = $phase" : '1 = 1') . " AND $areaSql";
+$scope = ($phase ? "phase = $dbPhase" : '1 = 1') . " AND $areaSql";
 $dupScope = ($phase || $area['province'] || $agency) ? $scope : ''; // duplicate groups that touch the selection
-$scopeLabel = ($phase ? BDM_PHASES[$phase] : 'All phases') . ($agencyLabel ? ' · ' . $agencyLabel : '') . ($areaLabel ? ' · ' . $areaLabel : '');
+$scopeLabel = ($phase ? $PHASE_TABS[$phase] : 'All phases') . ($agencyLabel ? ' · ' . $agencyLabel : '') . ($areaLabel ? ' · ' . $areaLabel : '');
 $areaParams = array_filter(['agency' => $agency, 'province' => $area['province'], 'district_municipality' => $area['district'], 'local_municipality' => $area['local']]);
 $agencyCounts = $pdo->query("SELECT COALESCE(agency, 'none') a, COUNT(*) n FROM bdm_installations GROUP BY a")->fetchAll(PDO::FETCH_KEY_PAIR);
 // "By province" becomes "by district" / "by local municipality" / "by town" as the area narrows.
@@ -41,7 +48,7 @@ if (($_GET['export'] ?? '') !== '') {
     $name = $isDup ? "bdm_duplicate_{$dup}_" : 'bdm_installations_';
     header('Content-Type: text/csv; charset=utf-8');
     $areaSlug = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower(trim(($agency === 'none' ? 'no-agency' : $agency) . ' ' . ($area['local'] ?: $area['district'] ?: $area['province'])))), '-');
-    header('Content-Disposition: attachment; filename="' . $name . ($phase ? "phase{$phase}_" : 'all_') . ($areaSlug ? $areaSlug . '_' : '') . date('Ymd') . '.csv"');
+    header('Content-Disposition: attachment; filename="' . $name . ($phase ? ($phase === PR_BASELINE_TAB ? 'baseline_' : "phase{$phase}_") : 'all_') . ($areaSlug ? $areaSlug . '_' : '') . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
     if ($isDup) {
@@ -53,13 +60,13 @@ if (($_GET['export'] ?? '') !== '') {
                           JOIN (SELECT $col k, COUNT(*) n FROM bdm_installations WHERE $valid GROUP BY $col HAVING $having) g ON i.$col = g.k
                           ORDER BY g.n DESC, i.$col, i.phase, i.installed_on");
         while ($r = $s->fetch()) {
-            fputcsv($out, array_merge([$r[$col], $r['n']], array_map(fn($f) => $f === 'phase' ? 'Phase ' . $r[$f] : $r[$f], array_keys($csvFields))));
+            fputcsv($out, array_merge([$r[$col], $r['n']], array_map(fn($f) => $f === 'phase' ? bdm_appr_phase_label((int)$r[$f]) : $r[$f], array_keys($csvFields))));
         }
     } else {
         fputcsv($out, array_values($csvFields));
         $s = $pdo->query("SELECT * FROM bdm_installations WHERE $scope ORDER BY phase, installed_on, id");
         while ($r = $s->fetch()) {
-            fputcsv($out, array_map(fn($f) => $f === 'phase' ? 'Phase ' . $r[$f] : $r[$f], array_keys($csvFields)));
+            fputcsv($out, array_map(fn($f) => $f === 'phase' ? bdm_appr_phase_label((int)$r[$f]) : $r[$f], array_keys($csvFields)));
         }
     }
     exit;
@@ -128,7 +135,14 @@ if ($dupScope !== '' && $records) {
 }
 $pages = max(1, (int)ceil($groupTotal / $perPage));
 $canImport = in_array(current_user()['role'], ['admin', 'manager'], true);
-$qs = fn(array $extra) => '?' . http_build_query(array_filter(array_merge(['phase' => $phase ?: null], $areaParams, ['dup' => $dup ?: null], $extra), fn($v) => $v !== null && $v !== ''));$money = fn($v) => 'R ' . number_format((float)$v, 2);
+$qs = function (array $extra) use ($phase, $areaParams, $dup, $phaseParam): string {
+    $p = array_merge(['phase' => $phase], $areaParams, ['dup' => $dup ?: null], $extra);
+    if (array_key_exists('phase', $p)) {
+        $p['phase'] = $p['phase'] === null ? null : $phaseParam((int)$p['phase']); // the Baseline tab is ?phase=baseline
+    }
+    return '?' . http_build_query(array_filter($p, fn($v) => $v !== null && $v !== ''));
+};
+$money = fn($v) => 'R ' . number_format((float)$v, 2);
 
 /** Horizontal single-series bars (one hue); every bar has its value at the end and a hover title. */
 function pr_hbars(array $rows, string $unit): string
@@ -198,19 +212,19 @@ include __DIR__ . '/../includes/header.php';
     </div>
     <div class="actions-row" style="margin:0;">
         <a class="btn btn-secondary" href="<?= e($qs(['export' => 'all'])) ?>">Export <?= e($scopeLabel) ?> (CSV)</a>
-        <?php if ($canImport): ?><a class="btn" href="<?= APP_BASE_URL ?>/bdm/progress_import.php<?= $phase ? '?phase=' . $phase : '' ?>">Import installations</a><?php endif; ?>
+        <?php if ($canImport): ?><a class="btn" href="<?= APP_BASE_URL ?>/bdm/progress_import.php<?= isset(BDM_PHASES[$phase]) ? '?phase=' . $phase : '' ?>">Import installations</a><?php endif; ?>
     </div>
 </div>
 
 <nav class="pr-tabs" aria-label="Phase">
     <a class="pr-tab<?= $phase === 0 ? ' is-active' : '' ?>" href="<?= e($qs(['phase' => null])) ?>">All phases<small><?= number_format(array_sum(array_column($overview, 'total'))) ?></small></a>
-    <?php foreach (BDM_PHASES as $n => $label): ?>
-        <a class="pr-tab<?= $phase === $n ? ' is-active' : '' ?>" href="<?= e($qs(['phase' => $n])) ?>"><?= e($label) ?><small><?= number_format($overview[$n]['total'] ?? 0) ?></small></a>
+    <?php foreach ($PHASE_TABS as $n => $label): ?>
+        <a class="pr-tab<?= $phase === $n ? ' is-active' : '' ?>" href="<?= e($qs(['phase' => $n])) ?>"><?= e($label) ?><small><?= number_format($overview[$n === PR_BASELINE_TAB ? BDM_APPR_BASELINE : $n]['total'] ?? 0) ?></small></a>
     <?php endforeach; ?>
 </nav>
 
 <form method="get" class="pr-filter" aria-label="Filter by agency and area">
-    <?php if ($phase): ?><input type="hidden" name="phase" value="<?= $phase ?>"><?php endif; ?>
+    <?php if ($phase): ?><input type="hidden" name="phase" value="<?= e((string)$phaseParam($phase)) ?>"><?php endif; ?>
     <?php if ($dup): ?><input type="hidden" name="dup" value="<?= e($dup) ?>"><?php endif; ?>
     <div class="field">
         <label for="agency">USAASA or Sentech</label>
@@ -241,7 +255,7 @@ include __DIR__ . '/../includes/header.php';
     </div>
     <div class="pr-filter-actions">
         <button type="submit" class="btn btn-sm">Apply</button>
-        <?php if ($area['province'] || $agency): ?><a class="btn btn-secondary btn-sm" href="<?= e('?' . http_build_query(array_filter(['phase' => $phase ?: null, 'dup' => $dup ?: null]))) ?>">Clear filters</a><?php endif; ?>
+        <?php if ($area['province'] || $agency): ?><a class="btn btn-secondary btn-sm" href="<?= e('?' . http_build_query(array_filter(['phase' => $phaseParam($phase), 'dup' => $dup ?: null]))) ?>">Clear filters</a><?php endif; ?>
     </div>
 </form>
 <script src="<?= APP_BASE_URL ?>/assets/js/broadband_forms.js"></script>
@@ -252,8 +266,8 @@ BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNE
 
 <?php if (!(int)$k['total']): ?>
     <div class="card">
-        <p>No installations <?= $agency ? '(' . e($agencyLabel) . ') ' : '' ?><?= $areaLabel ? 'in ' . e($areaLabel) . ' ' : '' ?>have been imported for <?= e($phase ? BDM_PHASES[$phase] : 'any phase') ?> yet.</p>
-        <?php if ($canImport): ?><a class="btn" href="<?= APP_BASE_URL ?>/bdm/progress_import.php<?= $phase ? '?phase=' . $phase : '' ?>">Import installations</a><?php endif; ?>
+        <p>No installations <?= $agency ? '(' . e($agencyLabel) . ') ' : '' ?><?= $areaLabel ? 'in ' . e($areaLabel) . ' ' : '' ?>have been imported for <?= e($phase ? $PHASE_TABS[$phase] : 'any phase') ?> yet.</p>
+        <?php if ($canImport): ?><a class="btn" href="<?= APP_BASE_URL ?><?= $phase === PR_BASELINE_TAB ? '/bdm/approvals.php' : '/bdm/progress_import.php' . (isset(BDM_PHASES[$phase]) ? '?phase=' . $phase : '') ?>"><?= $phase === PR_BASELINE_TAB ? 'Import a Baseline file (Approvals)' : 'Import installations' ?></a><?php endif; ?>
     </div>
 <?php else: ?>
 
@@ -272,7 +286,7 @@ BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNE
         <thead><tr><th>Phase</th><th>Installations</th><th style="text-align:right;">Beneficiaries</th><th style="text-align:right;">Invoices</th>
             <th style="text-align:right;">Invoiced</th><th>Installed between</th><th style="text-align:right;">With a duplicate</th><th>Last import</th></tr></thead>
         <tbody>
-        <?php foreach (BDM_PHASES as $n => $label): $o = $overview[$n] ?? null; ?>
+        <?php foreach ($PHASE_TABS as $n => $label): $o = $overview[$n === PR_BASELINE_TAB ? BDM_APPR_BASELINE : $n] ?? null; ?>
             <tr<?= $phase === $n ? ' style="background:var(--gray-bg);"' : '' ?>>
                 <td><a href="<?= e($qs(['phase' => $n, 'dup' => null])) ?>"><?= e($label) ?></a></td>
                 <?php if ($o): ?>
@@ -284,7 +298,7 @@ BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNE
                     <td style="text-align:right;"><?= $o['flagged'] ? '<span class="badge badge-overdue">&#9888; ' . number_format($o['flagged']) . '</span>' : '<span class="badge badge-closed">&#10003; None</span>' ?></td>
                     <td><?= e(format_datetime($o['last_import'])) ?></td>
                 <?php else: ?>
-                    <td colspan="7" class="hint"><?= $areaLabel || $agency ? 'No installations for this selection' : 'Not imported yet' ?><?= $canImport ? ' — <a href="' . APP_BASE_URL . '/bdm/progress_import.php?phase=' . $n . '">import</a>' : '' ?></td>
+                    <td colspan="7" class="hint"><?= $areaLabel || $agency ? 'No installations for this selection' : 'Not imported yet' ?><?= $canImport ? ' — <a href="' . APP_BASE_URL . ($n === PR_BASELINE_TAB ? '/bdm/approvals.php' : '/bdm/progress_import.php?phase=' . $n) . '">import</a>' : '' ?></td>
                 <?php endif; ?>
             </tr>
         <?php endforeach; ?>
@@ -327,7 +341,7 @@ BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNE
             <div class="dup-group-head">
                 <strong><?= e($recs[0][$field] ?? $g['k']) ?></strong>
                 <span class="badge badge-overdue"><?= (int)$g['n'] ?> installations</span>
-                <span class="hint">Phase <?= e(str_replace(',', ', ', $g['phases'])) ?><?= strpos($g['phases'], ',') !== false ? ' — spans phases' : '' ?></span>
+                <span class="hint"><?= e(implode(', ', array_map(fn($p) => bdm_appr_phase_label((int)$p), explode(',', $g['phases'])))) ?><?= strpos($g['phases'], ',') !== false ? ' — spans phases' : '' ?></span>
             </div>
             <div class="table-wrap">
             <table>
@@ -335,7 +349,7 @@ BroadbandForms.municipalities(<?= json_encode(sa_municipal_structure(), JSON_UNE
                 <tbody>
                 <?php foreach ($recs as $r): ?>
                     <tr<?= isset($inScope[$r['id']]) ? ' class="dup-hit" title="In the selected phase / area"' : '' ?>>
-                        <td><?= (int)$r['phase'] ?></td>
+                        <td><?= (int)$r['phase'] === BDM_APPR_BASELINE ? 'Baseline' : (int)$r['phase'] ?></td>
                         <td><?= e($r['full_name']) ?><?php if ($r['application_id']): ?><div class="hint"><a href="<?= APP_BASE_URL ?>/indigent/view.php?id=<?= (int)$r['application_id'] ?>">Application</a></div><?php endif; ?></td>
                         <td><?= e($r['id_number'] ?? '') ?></td>
                         <td><?= e($r['serial_number'] ?? '') ?></td>

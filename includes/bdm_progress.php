@@ -71,24 +71,47 @@ function bdm_progress_read_rows(array $file, ?string &$error): ?iterable
             return null;
         }
         $zip->close();
-        return bdm_xlsx_stream_rows($file['tmp_name']);
+        return bdm_skip_blank_lead(bdm_xlsx_stream_rows($file['tmp_name']));
     }
     if ($ext !== 'csv' && $ext !== 'txt') {
         return read_import_rows($file, $error, true);
     }
     $fh = fopen($file['tmp_name'], 'r');
-    $first = (string)fgets($fh);
+    // The delimiter is judged on the first non-blank line (a file may start with empty lines).
+    $first = '';
+    for ($i = 0; $i < 50 && ($line = fgets($fh)) !== false; $i++) {
+        if (trim(str_replace([',', ';', "\t", '"'], '', $line)) !== '') {
+            $first = $line;
+            break;
+        }
+    }
     rewind($fh);
     $counts = [',' => substr_count($first, ','), ';' => substr_count($first, ';'), "\t" => substr_count($first, "\t")];
     $delim = array_search(max($counts), $counts, true);
-    return (function () use ($fh, $delim) {
+    return bdm_skip_blank_lead((function () use ($fh, $delim) {
         // No escape character: standard CSV (as Excel writes it) only doubles quotes, and PHP's default
         // backslash escape would break values ending in "\" such as Windows folder paths.
         while (($r = fgetcsv($fh, 0, $delim, '"', '')) !== false) {
             yield $r;
         }
         fclose($fh);
-    })();
+    })());
+}
+
+/**
+ * Drops the empty rows at the top of a file, so the first row a caller sees is its first real row
+ * (normally the header). Keys stay the rows' 0-based positions in the file, for accurate row numbers.
+ */
+function bdm_skip_blank_lead(iterable $rows): \Generator
+{
+    $started = false;
+    foreach ($rows as $k => $r) {
+        if (!$started && count(array_filter((array)$r, fn($v) => trim((string)$v) !== '')) === 0) {
+            continue;
+        }
+        $started = true;
+        yield $k => $r;
+    }
 }
 
 /** Streams the first worksheet of an .xlsx as rows (header first) — see xlsx_stream_rows() in includes/functions.php. */

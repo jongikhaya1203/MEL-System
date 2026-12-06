@@ -76,7 +76,7 @@ function bdm_import_runs(PDO $pdo): array
             $note = 'Phase ' . $l['procurement_phase'] . ' · ' . number_format((int)$l['procured']) . ' STB(s) in the procurement baseline';
         }
         if ($l['module'] === 'bdm_issued') {
-            $note = 'Phase ' . $l['issued_phase'] . ' · ' . number_format((int)$l['issued']) . ' item(s) in the issued-stock baseline';
+            $note = ((int)$l['issued_phase'] === 0 ? 'Baseline' : 'Phase ' . $l['issued_phase']) . ' · ' . number_format((int)$l['issued']) . ' item(s) in the issued-stock baseline';
         }
         $runs[] = [
             'key' => 'log:' . $l['id'], 'type' => BDM_PURGE_LOG_MODULES[$l['module']], 'ref' => 'Import #' . $l['id'],
@@ -195,6 +195,7 @@ function bdm_purge_step(PDO $pdo, array &$job, float $budget = 4.0): bool
             // An issued-stock file's baseline items and staged rows. Stock it moved to installed goes back to not installed.
             $pdo->exec("UPDATE bdm_issued SET install_status = 'not_installed', installed_log_id = NULL, installed_at = NULL WHERE installed_log_id = $id AND (import_log_id IS NULL OR import_log_id <> $id)");
             $n = $pdo->exec('DELETE FROM bdm_issued WHERE import_log_id = ' . $id . ' LIMIT 10000');
+            $pdo->exec("DELETE FROM bdm_report_cache WHERE cache_key LIKE 'iss\\_sum\\_%'"); // the issued-stock page's cached figures
             if ($n > 0) {
                 $job['done']['rows'] += $n;
                 continue;
@@ -232,6 +233,7 @@ function bdm_purge_step(PDO $pdo, array &$job, float $budget = 4.0): bool
                     continue;
                 }
                 $pdo->exec('DELETE FROM bdm_approval_batches WHERE id = ' . $ab);
+                $pdo->exec('DELETE FROM bdm_approval_compare_meta'); // the Sentech-against-USAASA comparison is rebuilt without it
             }
             $pdo->prepare('DELETE FROM import_log WHERE id = ?')->execute([$id]);
             $job['done']['imports']++;

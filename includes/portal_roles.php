@@ -39,7 +39,7 @@ function portal_roles(): array
             'label' => 'BDM Manager', 'programme' => 'BDM', 'base' => 'manager',
             'summary' => 'Views the BDM AI Report and Progress Report, approves installation, procurement and issued-stock files, runs asset audits and manages beneficiary applications.',
             'home' => '/bdm/ai_reporting.php',
-            'allow' => ['/bdm/ai_reporting.php', '/bdm/progress.php', '/bdm/progress_import.php', '/bdm/approvals.php', '/bdm/approval_batch.php',
+            'allow' => ['/bdm/ai_reporting.php', '/bdm/progress.php', '/bdm/progress_import.php', '/bdm/approvals.php', '/bdm/approval_batch.php', '/bdm/payments.php', '/bdm/approvals_compare.php',
                         '/bdm/procurement.php', '/bdm/procurement_batch.php', '/bdm/issued.php', '/bdm/issued_batch.php', '/bdm/reconciliation.php', '/bdm/asset_audit.php', '/bdm/asset_audits.php', 'indigent/'],
             'modules' => [
                 'bdm_ai_reporting' => ['View AI Report, export exception, cleansing and demographics data'],

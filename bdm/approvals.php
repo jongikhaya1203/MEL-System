@@ -15,15 +15,39 @@ require_role(['admin', 'manager']);
 
 $user = current_user();
 
+/** The phase as a form / link value says it: '1'..'4', 'baseline' (phase 0) or 'all' (All phases, -1); null if none. */
+function appr_phase_from_param(string $v): ?int
+{
+    return match (true) {
+        $v === 'baseline' => BDM_APPR_BASELINE,
+        $v === 'all' => BDM_APPR_ALL_PHASES,
+        isset(BDM_PHASES[(int)$v]) && (string)(int)$v === $v => (int)$v,
+        default => null,
+    };
+}
+
+/** The reverse of appr_phase_from_param(). */
+function appr_phase_param(int $phase): string
+{
+    return match ($phase) {
+        BDM_APPR_BASELINE => 'baseline',
+        BDM_APPR_ALL_PHASES => 'all',
+        default => (string)$phase,
+    };
+}
+
 if (isset($_GET['template'])) {
+    // Phase files carry a BDM Phase column; a Baseline file (?baseline=1) has every column except it.
+    $tBaseline = !empty($_GET['baseline']);
+    $example = ['Phase 2', 'S. Nkosi', 'Closed', 'DTH Installation', 'Installation', '8001015009087', 'T', 'Thandi Mokoena', '0821234567',
+        '12 Main Road, Ga-Mphahlele, Lebowakgomo, 0737', 'SC1234567890', 'LNB0098765', 'STB123456789', 'DSH987654',
+        date('Y-m-d', strtotime('-3 days')), date('Y-m-d H:i', strtotime('-1 day'))];
     header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="bdm_approvals_template.csv"');
+    header('Content-Disposition: attachment; filename="bdm_approvals_' . ($tBaseline ? 'baseline_' : '') . 'template.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
-    fputcsv($out, array_column(bdm_appr_columns(), 0));
-    fputcsv($out, ['Phase 2', 'S. Nkosi', 'Closed', 'DTH Installation', 'Installation', '8001015009087', 'T', 'Thandi Mokoena', '0821234567',
-        '12 Main Road, Ga-Mphahlele, Lebowakgomo, 0737', 'SC1234567890', 'LNB0098765', 'STB123456789', 'DSH987654',
-        date('Y-m-d', strtotime('-3 days')), date('Y-m-d H:i', strtotime('-1 day'))]);
+    fputcsv($out, array_column(bdm_appr_columns($tBaseline), 0));
+    fputcsv($out, $tBaseline ? array_slice($example, 1) : $example);
     exit;
 }
 
@@ -34,7 +58,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $beginError = import_begin($pdo, 'bdm_approvals', $_FILES['import_file'] ?? null);
     $province = trim((string)($_POST['province'] ?? ''));
     $agency = (string)($_POST['agency'] ?? '');
-    $phase = (int)($_POST['phase'] ?? 0);
+    // Phase 1-4, or "baseline" (stored as phase 0); null = not chosen.
+    $phasePost = (string)($_POST['phase'] ?? '');
+    $phase = appr_phase_from_param($phasePost);
+    $isBaseline = $phase === BDM_APPR_BASELINE;
+    // Baseline and Free State files have no BDM Phase column (see BDM_APPR_NO_PHASE_PROVINCES).
+    $noPhaseCol = bdm_appr_no_phase_column($phase, $province);
     $mode = ($_POST['mode'] ?? '') === 'baseline' ? 'baseline' : 'check';
     $file = $_FILES['import_file'] ?? [];
     $readError = null;
@@ -42,8 +71,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($beginError) {
         $error = $beginError;
-    } elseif (!isset(BDM_PHASES[$phase])) {
-        $error = 'Choose the phase this file is for: Phase 1, 2, 3 or 4.';
+    } elseif ($phase === null) {
+        $error = 'Choose what this file is for: Phase 1, 2, 3, 4, Baseline or All phases.';
     } elseif (!in_array($province, sa_provinces(), true)) {
         $error = 'Choose the province this file covers.';
     } elseif (!in_array($agency, BDM_AGENCIES, true)) {
@@ -73,21 +102,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ->execute(array_merge(...$buffer));
                 $buffer = [];
             };
-            foreach ($rows as $r) {
-                $rowNo++;
+            $headerTries = 0;
+            foreach ($rows as $k => $r) {
+                $rowNo = $k + 1; // the row's number in the file (blank rows at the top are skipped by the reader)
                 if ($map === null) {
-                    [$map, $missing] = bdm_appr_map_header($r);
+                    [$map, $missing] = bdm_appr_map_header($r, $noPhaseCol);
+                    // A title row above the header (few or no known column names) is skipped; the header is looked for in the first 10 rows.
+                    if ($missing && count($map) < 3 && ++$headerTries < 10) {
+                        $map = null;
+                        continue;
+                    }
                     if ($missing) {
                         $found = implode(', ', array_filter(array_map(fn($h) => trim((string)$h), $r), fn($h) => $h !== ''));
                         throw new RuntimeException('The file is missing ' . (count($missing) === 1 ? 'a mandatory column' : count($missing) . ' mandatory columns')
-                            . ': ' . implode(', ', $missing) . '. Columns found in the first row: ' . ($found !== '' ? $found : 'none') . '. Nothing was imported.');
+                            . ': ' . implode(', ', $missing) . ". Columns found in the header row (row $rowNo): " . ($found !== '' ? $found : 'none')
+                            . '. Make sure the column names are in the first row of the first sheet. Nothing was imported.');
                     }
                     continue;
                 }
                 if (count(array_filter($r, fn($v) => trim((string)$v) !== '')) === 0) {
                     continue;
                 }
-                $rec = bdm_appr_row($r, $map, $phase) + ['batch_id' => $batchId, 'source_row' => $rowNo];
+                $rec = bdm_appr_row($r, $map, $phase, $noPhaseCol) + ['batch_id' => $batchId, 'source_row' => $rowNo];
                 $cols = $cols ?? array_keys($rec);
                 $buffer[] = array_values($rec);
                 $count++;
@@ -111,11 +147,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $st = bdm_appr_stats($pdo, $batchId);
             $pdo->prepare('UPDATE import_log SET total_rows = ?, created_count = ?, duplicate_count = ?, invalid_count = ? WHERE id = ?')
                 ->execute([$st['total'], $added, $st['duplicates'], $st['exceptions'], $logId]);
+            bdm_appr_compare_invalidate($pdo); // the Sentech-against-USAASA comparison includes this file
             $pdo->commit();
 
             if (session_status() !== PHP_SESSION_ACTIVE) { session_start(); }
 
-            flash('success', BDM_PHASES[$phase] . ', ' . $agency . ', ' . $province . ': ' . number_format($st['total']) . ' row(s) checked: ' . number_format($st['clean']) . ' clean, '
+            flash('success', bdm_appr_phase_label($phase) . ', ' . $agency . ', ' . $province . ': ' . number_format($st['total']) . ' row(s) checked: ' . number_format($st['clean']) . ' clean, '
                 . number_format($st['exceptions']) . ' with exceptions, ' . number_format($st['duplicates']) . ' flagged as duplicates.'
                 . ($mode === 'baseline' ? ' ' . number_format($added) . ' clean row(s) added to the baseline.' : ' Nothing was added to the baseline (check only).')
                 . ($st['awaiting'] ? ' ' . number_format($st['awaiting']) . ' flagged row(s) are waiting for approval.' : ''));
@@ -132,10 +169,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // --- Imported files (filtered by the preselected province / agency) ----------
 $fProvince = in_array($_GET['province'] ?? '', sa_provinces(), true) ? $_GET['province'] : '';
 $fAgency = in_array($_GET['agency'] ?? '', BDM_AGENCIES, true) ? $_GET['agency'] : '';
-$fPhase = isset(BDM_PHASES[(int)($_GET['phase'] ?? 0)]) ? (int)$_GET['phase'] : 0;
+// Phase filter: 1-4, "baseline" (phase 0), or none.
+$fPhaseGet = (string)($_GET['phase'] ?? '');
+$fPhase = appr_phase_from_param($fPhaseGet);
 $where = ['1 = 1'];
 $params = [];
-if ($fPhase) {
+if ($fPhase !== null) {
     $where[] = 'b.phase = ?';
     $params[] = $fPhase;
 }
@@ -159,9 +198,17 @@ $s->execute($params);
 $batches = $s->fetchAll();
 $selProvince = (string)($_POST['province'] ?? $fProvince);
 $selAgency = (string)($_POST['agency'] ?? $fAgency);
-$selPhase = (int)($_POST['phase'] ?? $fPhase);
-// Files per phase, for the counts on the phase filter.
-$phaseFiles = $pdo->query('SELECT COALESCE(phase, 0), COUNT(*) FROM bdm_approval_batches GROUP BY phase')->fetchAll(PDO::FETCH_KEY_PAIR);
+// The chosen phase as the form sends it: '1'..'4', 'baseline' or ''.
+$selPhase = (string)($_POST['phase'] ?? ($fPhase === null ? '' : appr_phase_param($fPhase)));
+// Files per phase (0 = Baseline, -1 = imported before a phase was asked), for the counts on the phase filter.
+$phaseFiles = $pdo->query('SELECT COALESCE(phase, -1), COUNT(*) FROM bdm_approval_batches GROUP BY phase')->fetchAll(PDO::FETCH_KEY_PAIR);
+// USAASA payment approvals per phase (bdm/payments.php): [phase => [payment_status => n]].
+$payGrid = [];
+foreach ($pdo->query("SELECT phase, payment_status, COUNT(*) n FROM bdm_installations WHERE agency = 'USAASA' GROUP BY phase, payment_status") as $r) {
+    $payGrid[(int)$r['phase']][$r['payment_status']] = (int)$r['n'];
+}
+// The choices next to each other: Phase 1-4 and Baseline (form value => label).
+$phaseChoices = array_combine(array_map('strval', array_keys(BDM_PHASES)), BDM_PHASES) + ['baseline' => 'Baseline', 'all' => 'All phases'];
 $selMode = (string)($_POST['mode'] ?? 'check');
 
 $pageTitle = 'BDM Approvals';
@@ -181,6 +228,12 @@ include __DIR__ . '/../includes/header.php';
 .phase-pick label { display: flex; gap: 6px; align-items: center; margin: 0; padding: 8px 14px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-weight: 600; background: #fff; }
 .phase-pick label:has(input:checked) { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
 .phase-pick input { width: auto; margin: 0; }
+.appr-colset { margin-bottom: 8px; }
+.pay-strip { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 10px; padding: 8px 12px; border: 1px dashed var(--border); border-radius: 6px; background: var(--gray-bg); font-size: 13px; }
+.pay-strip > a:not(.btn) { padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: #fff; text-decoration: none; color: var(--text); }
+.pay-strip > a:not(.btn):hover { border-color: var(--orange); }
+.pay-strip small { color: #6b7783; margin-left: 3px; }
+.appr-colset .appr-cols { margin: 4px 0 2px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 </style>
 
@@ -201,9 +254,15 @@ include __DIR__ . '/../includes/header.php';
     <h2>Import an installation file</h2>
     <p class="hint" style="margin-top:0;">CSV or Excel (.xlsx), up to <?= number_format(upload_limit_bytes() / 1048576) ?> MB. The first row must hold the column names, and these columns are <strong>mandatory and must be filled on every row</strong>
         (a blank value is flagged as an exception):</p>
-    <ul class="appr-cols">
-        <?php foreach (bdm_appr_columns() as [$label]): ?><li><?= e($label) ?></li><?php endforeach; ?>
-    </ul>
+    <?php foreach (['phase' => [false, 'Phase 1, 2, 3 or 4, or All phases'], 'baseline' => [true, 'Baseline, or a single-phase ' . implode(' / ', BDM_APPR_NO_PHASE_PROVINCES) . ' file']] as $kind => [$isBase, $groupLabel]): ?>
+        <div class="appr-colset" data-kind="<?= $kind ?>">
+            <strong><?= e($groupLabel) ?>:</strong>
+            <ul class="appr-cols">
+                <?php foreach (bdm_appr_columns($isBase) as [$label]): ?><li><?= e($label) ?></li><?php endforeach; ?>
+            </ul>
+            <a class="hint" href="?template=1<?= $isBase ? '&amp;baseline=1' : '' ?>">Download the <?= e($groupLabel) ?> template</a>
+        </div>
+    <?php endforeach; ?>
     <form method="post" enctype="multipart/form-data"<?= import_form_attrs() ?>>
         <?= csrf_field() ?>
         <?= import_form_extras('bdm_approvals') ?>
@@ -211,11 +270,27 @@ include __DIR__ . '/../includes/header.php';
             <div class="field full">
                 <label>Approval for phase</label>
                 <div class="phase-pick" role="radiogroup" aria-label="Approval for phase">
-                    <?php foreach (BDM_PHASES as $n => $label): ?>
-                        <label><input type="radio" name="phase" value="<?= $n ?>" required <?= $selPhase === $n ? 'checked' : '' ?>> <?= e($label) ?></label>
+                    <?php foreach ($phaseChoices as $value => $label): ?>
+                        <label><input type="radio" name="phase" value="<?= e($value) ?>" required <?= $selPhase === $value ? 'checked' : '' ?>> <?= e($label) ?></label>
                     <?php endforeach; ?>
                 </div>
-                <p class="hint" style="margin:4px 0 0;">Each row's <em>BDM Phase</em> must match this phase; a row for another phase is flagged as an exception.</p>
+                <p class="hint" style="margin:4px 0 0;">For Phase 1–4, each row's <em>BDM Phase</em> must match the phase chosen; a row for another phase is flagged as an exception.
+                    With <strong>All phases</strong> one file holds rows for several phases: <em>BDM Phase</em> is mandatory (in every province) and each row goes to its own phase (1–4 or Baseline).
+                    A <strong>Baseline</strong> file has no BDM Phase column — its rows go into the baseline as Baseline installations.
+                    <strong><?= e(implode(' / ', BDM_APPR_NO_PHASE_PROVINCES)) ?></strong> files don't need a BDM Phase column either: their rows take the phase chosen here.</p>
+                <div class="pay-strip">
+                    <strong>By USAASA — approval for payment:</strong>
+                    <?php foreach (['baseline' => BDM_APPR_BASELINE] + array_combine(array_keys(BDM_PHASES), array_keys(BDM_PHASES)) as $param => $p): $g = $payGrid[$p] ?? []; $t = array_sum($g); ?>
+                        <a href="<?= APP_BASE_URL ?>/bdm/payments.php?phase=<?= e((string)$param) ?>" title="<?= e(number_format($g['pending'] ?? 0) . ' awaiting payment approval, ' . number_format($g['approved'] ?? 0) . ' approved for payment, ' . number_format($g['paid'] ?? 0) . ' paid') ?>">
+                            <?= e(bdm_appr_phase_label($p)) ?> <small><?= number_format($g['paid'] ?? 0) ?>/<?= number_format($t) ?> paid</small></a>
+                    <?php endforeach; ?>
+                    <a class="btn btn-secondary btn-sm" href="<?= APP_BASE_URL ?>/bdm/payments.php">Track USAASA payments &rarr;</a>
+                </div>
+                <div class="pay-strip">
+                    <strong>Sentech approval against USAASA approval:</strong>
+                    <span class="hint" style="margin:0;">which boxes both agencies approved, and which only one did — by province.</span>
+                    <a class="btn btn-secondary btn-sm" href="<?= APP_BASE_URL ?>/bdm/approvals_compare.php">Compare by province &rarr;</a>
+                </div>
             </div>
             <div class="field">
                 <label for="province">Province</label>
@@ -261,6 +336,24 @@ include __DIR__ . '/../includes/header.php';
         the file or with an installation already in the baseline. <strong>Exceptions</strong> are blank mandatory fields, a BDM Phase other than 1–4, an ID number that is not
         13 digits or fails the checksum, a contact number that isn't a South African number, an unusable serial, and dates that can't be read, lie in the future or close before completion.</p>
 </div>
+<script>
+// Show only the mandatory columns for the chosen phase (Baseline has no BDM Phase column); both until one is chosen.
+(function () {
+    // A Baseline file, or a file for a province without a BDM Phase column (Free State), uses the shorter list.
+    var sets = document.querySelectorAll('.appr-colset'), province = document.getElementById('province'),
+        noPhaseProvinces = <?= json_encode(BDM_APPR_NO_PHASE_PROVINCES) ?>;
+    function show() {
+        var chosen = document.querySelector('input[name=phase]:checked');
+        // "All phases" always needs BDM Phase (each row says its phase), even for Free State.
+        var noPhase = chosen && chosen.value === 'all' ? false : ((chosen && chosen.value === 'baseline') || noPhaseProvinces.indexOf(province.value) >= 0);
+        var known = chosen || noPhase;
+        sets.forEach(function (s) { s.hidden = known ? s.getAttribute('data-kind') !== (noPhase ? 'baseline' : 'phase') : false; });
+    }
+    document.querySelectorAll('input[name=phase]').forEach(function (r) { r.addEventListener('change', show); });
+    province.addEventListener('change', show);
+    show();
+})();
+</script>
 
 <div class="card">
     <h2>Imported files</h2>
@@ -268,8 +361,10 @@ include __DIR__ . '/../includes/header.php';
         <div class="field">
             <label for="f_phase">Phase</label>
             <select id="f_phase" name="phase" onchange="this.form.submit()">
-                <option value="">All phases (<?= number_format(array_sum($phaseFiles)) ?>)</option>
-                <?php foreach (BDM_PHASES as $n => $label): ?><option value="<?= $n ?>" <?= $fPhase === $n ? 'selected' : '' ?>><?= e($label) ?> (<?= number_format($phaseFiles[$n] ?? 0) ?>)</option><?php endforeach; ?>
+                <option value="">Any phase (<?= number_format(array_sum($phaseFiles)) ?>)</option>
+                <?php foreach ($phaseChoices as $value => $label): $key = appr_phase_from_param((string)$value); ?>
+                    <option value="<?= e($value) ?>" <?= $fPhase === $key ? 'selected' : '' ?>><?= e($label) ?> (<?= number_format($phaseFiles[$key] ?? 0) ?>)</option>
+                <?php endforeach; ?>
             </select>
         </div>
         <div class="field">
@@ -289,7 +384,7 @@ include __DIR__ . '/../includes/header.php';
         <noscript><button class="btn btn-sm" type="submit">Filter</button></noscript>
     </form>
     <?php if (!$batches): ?>
-        <p class="hint">No files imported<?= $fPhase || $fProvince || $fAgency ? ' for this selection' : '' ?> yet.</p>
+        <p class="hint">No files imported<?= $fPhase !== null || $fProvince || $fAgency ? ' for this selection' : '' ?> yet.</p>
     <?php else: ?>
     <div class="table-wrap">
     <table>
@@ -300,7 +395,7 @@ include __DIR__ . '/../includes/header.php';
             <tr>
                 <td><?= e(format_datetime($b['imported_at'])) ?></td>
                 <td><a href="<?= APP_BASE_URL ?>/bdm/approval_batch.php?id=<?= (int)$b['id'] ?>"><?= e($b['file_name']) ?></a></td>
-                <td><?= $b['phase'] ? e(BDM_PHASES[(int)$b['phase']] ?? '') : '<span class="hint">—</span>' ?></td>
+                <td><?= $b['phase'] !== null ? e(bdm_appr_phase_label((int)$b['phase'])) : '<span class="hint">—</span>' ?></td>
                 <td><?= e($b['agency']) ?></td>
                 <td><?= e($b['province']) ?></td>
                 <td><?= $b['mode'] === 'baseline' ? 'Updated baseline' : 'Check only' ?></td>

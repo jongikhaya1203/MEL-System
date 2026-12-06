@@ -68,6 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             throw new RuntimeException('Unknown action.');
         }
         bdm_appr_flag_base($pdo, $id); // remaining rows now compare with the updated baseline
+        bdm_appr_compare_invalidate($pdo); // rejected rows leave the Sentech-against-USAASA comparison
         $pdo->commit();
         access_audit($pdo, 'bdm_approval_' . $action, (int)$user['id'], "Approval file #$id: $msg");
         flash('success', $msg);
@@ -157,7 +158,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1><?= e($batch['file_name']) ?></h1>
-        <p class="subtitle"><?= $batch['phase'] ? e(BDM_PHASES[(int)$batch['phase']] ?? '') . ' · ' : '' ?><?= e($batch['agency']) ?> · <?= e($batch['province']) ?> ·<?= $batch['mode'] === 'baseline' ? 'Updated the baseline' : 'Check only' ?>
+        <p class="subtitle"><?= $batch['phase'] !== null ? e(bdm_appr_phase_label((int)$batch['phase'])) . ' · ' : '' ?><?= e($batch['agency']) ?> · <?= e($batch['province']) ?> ·<?= $batch['mode'] === 'baseline' ? 'Updated the baseline' : 'Check only' ?>
             · imported <?= e(format_datetime($batch['imported_at'])) ?><?= $batch['full_name'] ? ' by ' . e($batch['full_name']) : '' ?></p>
     </div>
     <div class="actions-row" style="margin:0;">
@@ -256,7 +257,7 @@ include __DIR__ . '/../includes/header.php';
                     <td class="num"><?= (int)$r['source_row'] ?></td>
                     <td><?= $state === 'clean' ? '<span class="badge badge-closed">&#10003; Clean</span>' : ($state === 'exception' ? '<span class="badge badge-overdue">&#9888; Exception</span>' : '<span class="badge badge-progress">&#9888; Duplicate</span>') ?>
                         <?php if ($state === 'exception' && ($r['dup_file'] || $r['dup_base'])): ?><div style="margin-top:3px;"><span class="badge badge-progress">&#9888; Duplicate</span></div><?php endif; ?></td>
-                    <td><?= $r['phase'] ? (int)$r['phase'] : '<span class="hint">' . e($r['phase_raw'] ?? '—') . '</span>' ?></td>
+                    <td><?= $r['phase'] === null ? '<span class="hint">' . e($r['phase_raw'] ?? '—') . '</span>' : ((int)$r['phase'] === BDM_APPR_BASELINE ? 'Baseline' : (int)$r['phase']) ?></td>
                     <td><strong><?= e(trim(($r['initials'] ?? '') . ' ' . ($r['beneficiary_name'] ?? ''))) ?: '<span class="hint">—</span>' ?></strong>
                         <div class="hint">ID <?= e($r['id_number'] ?? '—') ?></div><div class="hint"><?= e($r['contact_number'] ?? '') ?></div></td>
                     <td style="min-width:160px;"><?= e($r['address'] ?? '') ?></td>

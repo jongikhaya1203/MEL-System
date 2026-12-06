@@ -2,7 +2,8 @@
 /**
  * BDM Issued Stock — set-top boxes and dishes issued per phase (bdm/issued.php).
  *
- * A file of issued stock is imported for Phase 1, 2, 3 or 4. Every row is
+ * A file of issued stock is imported for the Baseline (stock issued before the
+ * phases, stored as phase 0) or Phase 1, 2, 3 or 4. Every row is
  * staged in bdm_issued_rows and checked:
  *   - exceptions: a mandatory field is blank, the issue date is unreadable or
  *     in the future, the ID number fails, or a serial is unusable;
@@ -28,6 +29,40 @@ const BDM_ISS_STATUSES = [
 
 /** Where issued stock comes from — chosen when importing. */
 const BDM_ISS_SOURCES = ['SAPO', 'Sentech'];
+
+/**
+ * "Baseline" — stock issued before the phases — is chosen next to Phase 1-4 on the import.
+ * Stored as phase 0, as in the approvals import and bdm_installations.
+ */
+const BDM_ISS_BASELINE = 0;
+
+/** The phases issued stock can be imported for: 0 => 'Baseline', 1..4 => 'Phase 1'..'Phase 4'. */
+function bdm_iss_phases(): array
+{
+    return [BDM_ISS_BASELINE => 'Baseline'] + BDM_PHASES;
+}
+
+/** "Baseline" or "Phase n". */
+function bdm_iss_phase_label(int $phase): string
+{
+    return bdm_iss_phases()[$phase] ?? "Phase $phase";
+}
+
+/** The phase as written in a URL (?phase=baseline / 1..4), or null for "all phases". */
+function bdm_iss_phase_param(?int $phase): string|int|null
+{
+    return $phase === null ? null : ($phase === BDM_ISS_BASELINE ? 'baseline' : $phase);
+}
+
+/** The phase from a URL or form value: 'baseline' or 0 → 0, 1..4, anything else → null. */
+function bdm_iss_phase_from(mixed $v): ?int
+{
+    $v = trim((string)$v);
+    if ($v === 'baseline' || $v === '0') {
+        return BDM_ISS_BASELINE;
+    }
+    return ctype_digit($v) && isset(BDM_PHASES[(int)$v]) ? (int)$v : null;
+}
 
 /** Duplicate checks: key => [bit, label, row value column]. Row and baseline key column is "{key}_key". */
 const BDM_ISS_CHECKS = [
@@ -198,6 +233,35 @@ function bdm_iss_flag(PDO $pdo, int $batchId, bool $withinFile = true): void
     }
 }
 
+/**
+ * The page's summary figures for one filter (phase, status, source), cached in
+ * bdm_report_cache: each one reads every baseline row, which is slow on a large
+ * baseline. The cache is cleared whenever the baseline changes
+ * (bdm_iss_cache_clear) and is also checked against a signature of indexed
+ * maxima that every add or promotion moves.
+ */
+function bdm_iss_cached(PDO $pdo, string $scope, callable $build): array
+{
+    $key = 'iss_sum_' . md5($scope);
+    $sig = implode(':', $pdo->query('SELECT MAX(id), MAX(issued_row_id), MAX(installed_log_id) FROM bdm_issued')->fetch(PDO::FETCH_NUM));
+    $s = $pdo->prepare('SELECT payload FROM bdm_report_cache WHERE cache_key = ?');
+    $s->execute([$key]);
+    $hit = json_decode((string)$s->fetchColumn(), true);
+    if (is_array($hit) && ($hit['sig'] ?? null) === $sig) {
+        return $hit['data'];
+    }
+    $data = $build();
+    $pdo->prepare('REPLACE INTO bdm_report_cache (cache_key, payload, created_at) VALUES (?, ?, NOW())')
+        ->execute([$key, json_encode(['sig' => $sig, 'data' => $data])]);
+    return $data;
+}
+
+/** Forgets the cached summary figures; call after any change to bdm_issued. */
+function bdm_iss_cache_clear(PDO $pdo): void
+{
+    $pdo->exec("DELETE FROM bdm_report_cache WHERE cache_key LIKE 'iss\\_sum\\_%'");
+}
+
 /** SQL for "no exception and no duplicate". */
 const BDM_ISS_CLEAN = '(r.exception_count = 0 AND r.dup_file = 0 AND r.dup_base = 0)';
 
@@ -225,6 +289,7 @@ function bdm_iss_add_to_baseline(PDO $pdo, int $batchId, string $where, string $
     if (!$n) {
         return 0;
     }
+    bdm_iss_cache_clear($pdo);
     $pdo->prepare("UPDATE bdm_issued_rows r JOIN bdm_issued i ON i.issued_row_id = r.id
                    SET r.decision = ?, r.decision_note = ?, r.decided_by = ?, r.decided_at = NOW()
                    WHERE r.batch_id = ? AND r.decision = 'pending'")->execute([$decision, $note, $userId, $batchId]);

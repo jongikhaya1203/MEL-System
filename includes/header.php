@@ -125,6 +125,8 @@ $navItems = [
         ['label' => 'Progress Report', 'href' => '/bdm/progress.php', 'exact' => ['/bdm/progress.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Import installations', 'nested' => true, 'href' => '/bdm/progress_import.php', 'exact' => ['/bdm/progress_import.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Approvals', 'href' => '/bdm/approvals.php', 'exact' => ['/bdm/approvals.php', '/bdm/approval_batch.php'], 'roles' => ['admin', 'manager']],
+        ['label' => 'USAASA payments', 'nested' => true, 'href' => '/bdm/payments.php', 'exact' => ['/bdm/payments.php'], 'roles' => ['admin', 'manager']],
+        ['label' => 'Sentech vs USAASA', 'nested' => true, 'href' => '/bdm/approvals_compare.php', 'exact' => ['/bdm/approvals_compare.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Procurement', 'href' => '/bdm/procurement.php', 'exact' => ['/bdm/procurement.php', '/bdm/procurement_batch.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Issued Stock', 'href' => '/bdm/issued.php', 'exact' => ['/bdm/issued.php', '/bdm/issued_batch.php'], 'roles' => ['admin', 'manager']],
         ['label' => 'Reconciliation', 'href' => '/bdm/reconciliation.php', 'exact' => ['/bdm/reconciliation.php'], 'roles' => ['admin', 'manager']],

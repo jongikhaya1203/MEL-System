@@ -1204,7 +1204,10 @@ function xlsx_stream_rows(string $path, ?string $sheetPath = null): \Generator
             foreach ((new SimpleXMLElement($rels))->Relationship as $rel) {
                 $targets[(string)$rel['Id']] = ltrim(preg_replace('#^/?xl/#', '', (string)$rel['Target']), '/');
             }
-            $first = (new SimpleXMLElement($workbook))->sheets->sheet[0] ?? null;
+            // The workbook may use a prefix too (<x:sheets><x:sheet>).
+            $wbKids = fn(SimpleXMLElement $el) => ($k = $el->children('http://schemas.openxmlformats.org/spreadsheetml/2006/main'))->count() ? $k : $el->children();
+            $wb = $wbKids(new SimpleXMLElement($workbook));
+            $first = isset($wb->sheets) ? ($wbKids($wb->sheets)->sheet[0] ?? null) : null;
             if ($first !== null) {
                 $rid = (string)$first->attributes('http://schemas.openxmlformats.org/officeDocument/2006/relationships')['id'];
                 if (isset($targets[$rid])) {
@@ -1220,6 +1223,15 @@ function xlsx_stream_rows(string $path, ?string $sheetPath = null): \Generator
         throw new RuntimeException('Could not find a worksheet in the uploaded file.');
     }
     $uri = fn(string $inner) => 'zip://' . str_replace('\\', '/', $path) . '#' . $inner;
+    // Child elements in the spreadsheet namespace, whatever prefix the file uses: Excel writes <row>/<c>,
+    // other tools (e.g. .NET exports) write <x:row>/<x:c>. Falls back to un-namespaced children.
+    $kids = function (?SimpleXMLElement $el): ?SimpleXMLElement {
+        if ($el === null) {
+            return null;
+        }
+        $k = $el->children('http://schemas.openxmlformats.org/spreadsheetml/2006/main');
+        return $k->count() ? $k : $el->children();
+    };
 
     $strings = [];
     if ($hasStrings) {
@@ -1229,10 +1241,10 @@ function xlsx_stream_rows(string $path, ?string $sheetPath = null): \Generator
         }
         // Walk the <si> siblings: one <t>, or rich-text runs <r><t>..</t></r> (phonetic <rPh> text is skipped).
         while ($r->nodeType === XMLReader::ELEMENT && $r->localName === 'si') {
-            $si = new SimpleXMLElement($r->readOuterXml());
+            $si = $kids(new SimpleXMLElement($r->readOuterXml()));
             $text = isset($si->t) ? (string)$si->t : '';
             foreach ($si->r as $run) {
-                $text .= (string)$run->t;
+                $text .= (string)$kids($run)->t;
             }
             $strings[] = $text;
             if (!$r->next('si')) {
@@ -1252,20 +1264,23 @@ function xlsx_stream_rows(string $path, ?string $sheetPath = null): \Generator
         $cells = [];
         $max = -1;
         $next = 0;
-        foreach ($row->c as $c) {
-            $ref = (string)$c['r'];
+        foreach ($kids($row)->c as $c) {
+            $attr = $c->attributes(); // r / t carry no namespace, even on <x:c>
+            $ref = (string)$attr['r'];
             $col = $ref !== '' ? xlsx_col_to_index($ref) : $next;
             $next = $col + 1;
-            $t = (string)$c['t'];
+            $t = (string)$attr['t'];
+            $ck = $kids($c);
             if ($t === 's') {
-                $v = $strings[(int)(string)$c->v] ?? '';
+                $v = $strings[(int)(string)$ck->v] ?? '';
             } elseif ($t === 'inlineStr') {
-                $v = isset($c->is->t) ? (string)$c->is->t : '';
-                foreach ($c->is->r as $run) {
-                    $v .= (string)$run->t;
+                $is = isset($ck->is) ? $kids($ck->is) : null;
+                $v = $is && isset($is->t) ? (string)$is->t : '';
+                foreach ($is ? $is->r : [] as $run) {
+                    $v .= (string)$kids($run)->t;
                 }
             } else {
-                $v = (string)($c->v ?? '');
+                $v = isset($ck->v) ? (string)$ck->v : '';
             }
             $cells[$col] = $v;
             $max = max($max, $col);

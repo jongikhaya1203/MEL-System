@@ -97,9 +97,11 @@ function module_access_definitions(): array
             'View dashboard / duplicate checks, export CSV' => ['roles' => ['admin', 'manager']],
             'Import beneficiary installations for a phase' => ['roles' => ['admin', 'manager']],
         ]],
-        'BDM Approvals (installation files, duplicate and exception checks)' => ['key' => 'bdm_approvals', 'href' => '/bdm/approvals.php', 'match' => ['exact' => ['/bdm/approvals.php', '/bdm/approval_batch.php']], 'levels' => [
+        'BDM Approvals (installation files, duplicate and exception checks)' => ['key' => 'bdm_approvals', 'href' => '/bdm/approvals.php', 'match' => ['exact' => ['/bdm/approvals.php', '/bdm/approval_batch.php', '/bdm/payments.php', '/bdm/approvals_compare.php']], 'levels' => [
+            'Compare Sentech approvals against USAASA approvals by province' => ['roles' => ['admin', 'manager']],
             'Import a USAASA or Sentech installation file, check it, update the baseline' => ['roles' => ['admin', 'manager']],
             'Approve or reject flagged rows' => ['roles' => ['admin', 'manager']],
+            'USAASA payment approvals: approve for payment, mark paid' => ['roles' => ['admin', 'manager']],
         ]],
         'BDM Procurement (STB serials per phase, duplicate and exception checks)' => ['key' => 'bdm_procurement', 'href' => '/bdm/procurement.php', 'match' => ['exact' => ['/bdm/procurement.php', '/bdm/procurement_batch.php']], 'levels' => [
             'Import a procurement file for a phase, check it, update the baseline' => ['roles' => ['admin', 'manager']],

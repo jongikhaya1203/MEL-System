@@ -94,7 +94,7 @@ if (isset($_GET['export'])) {
     fputcsv($out, array_merge(['File row', 'Phase'], array_column(bdm_iss_columns(), 0), ['Check result', 'Issues', 'Decision', 'Decision note']));
     $rs = $pdo->query("SELECT r.* FROM bdm_issued_rows r WHERE $where ORDER BY r.source_row");
     while ($r = $rs->fetch()) {
-        fputcsv($out, array_merge([$r['source_row'], 'Phase ' . $batch['phase']], array_map(fn($f) => $r[$f], $FIELDS),
+        fputcsv($out, array_merge([$r['source_row'], bdm_iss_phase_label((int)$batch['phase'])], array_map(fn($f) => $r[$f], $FIELDS),
             [ucfirst(bdm_iss_row_state($r)), implode('; ', bdm_iss_issues($r)), $DECISIONS[$r['decision']], $r['decision_note']]));
     }
     exit;
@@ -157,12 +157,12 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-header">
     <div>
         <h1><?= e($batch['file_name']) ?></h1>
-        <p class="subtitle"><?= e(BDM_ISS_STATUSES[$batch['install_status']][1] ?? 'Issued stock') ?> · <?= $batch['source_org'] ? 'from ' . e($batch['source_org']) . ' · ' : '' ?><?= e(BDM_PHASES[(int)$batch['phase']] ?? '') ?> · <?= $batch['mode'] === 'baseline' ? 'Updated the baseline' : 'Check only' ?>
+        <p class="subtitle"><?= e(BDM_ISS_STATUSES[$batch['install_status']][1] ?? 'Issued stock') ?> · <?= $batch['source_org'] ? 'from ' . e($batch['source_org']) . ' · ' : '' ?><?= e(bdm_iss_phase_label((int)$batch['phase'])) ?> · <?= $batch['mode'] === 'baseline' ? 'Updated the baseline' : 'Check only' ?>
             · imported <?= e(format_datetime($batch['imported_at'])) ?><?= $batch['full_name'] ? ' by ' . e($batch['full_name']) : '' ?></p>
     </div>
     <div class="actions-row" style="margin:0;">
         <a class="btn btn-secondary" href="<?= e($qs(['export' => 1])) ?>">Export <?= e(strtolower($VIEWS[$show][0])) ?> (CSV)</a>
-        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/issued.php?status=<?= e($batch['install_status']) ?>&amp;phase=<?= (int)$batch['phase'] ?>">All files</a>
+        <a class="btn btn-secondary" href="<?= APP_BASE_URL ?>/bdm/issued.php?status=<?= e($batch['install_status']) ?>&amp;phase=<?= e((string)bdm_iss_phase_param((int)$batch['phase'])) ?>">All files</a>
     </div>
 </div>
 
@@ -271,7 +271,7 @@ include __DIR__ . '/../includes/header.php';
                                 <li><strong><?= e($m['check']) ?> <?= e((string)$m['value']) ?></strong>:
                                     <?php if ($m['file']): ?>also on file row<?= count($m['file']) > 1 ? 's' : '' ?> <?= e(implode(', ', $m['file'])) ?><?= $m['base'] ? '; ' : '' ?><?php endif; ?>
                                     <?php if ($m['base']): ?>already issued:
-                                        <?= e(implode('; ', array_map(fn($b) => 'Phase ' . $b['phase'] . ', ' . ($b['distribution_number'] ?? 'no distribution number')
+                                        <?= e(implode('; ', array_map(fn($b) => bdm_iss_phase_label((int)$b['phase']) . ', ' . ($b['distribution_number'] ?? 'no distribution number')
                                             . ($b['issue_date'] ? ' on ' . format_date($b['issue_date']) : '') . ($b['installer_name'] ? ' to ' . $b['installer_name'] : '') . ' (' . strtolower(BDM_ISS_STATUSES[$b['install_status']][0] ?? '') . ')', $m['base']))) ?>
                                     <?php endif; ?></li>
                             <?php endforeach; ?>

@@ -27,8 +27,104 @@ const BDM_APPR_CHECKS = [
     'id' => [16, 'ID number', 'id_number', 'id_number'],
 ];
 
-/** The mandatory columns: field => [header as in the template, accepted header aliases (lowercase letters/digits)]. */
-function bdm_appr_columns(): array
+/**
+ * "Baseline" — the installations from before the phases — is chosen next to Phase 1-4 on the
+ * approvals import. It is stored as phase 0 (here and in bdm_installations).
+ */
+const BDM_APPR_BASELINE = 0;
+
+/**
+ * Provinces whose installation files have no BDM Phase column: the 15 other columns are
+ * mandatory and every row takes the phase chosen on the import (as for a Baseline file).
+ */
+const BDM_APPR_NO_PHASE_PROVINCES = ['Free State'];
+
+/**
+ * "All phases": one file with rows for several phases — each row's BDM Phase (1-4 or Baseline)
+ * decides its phase, so BDM Phase is mandatory (in every province). Stored on the batch as -1.
+ */
+const BDM_APPR_ALL_PHASES = -1;
+
+/** True when a file needs no BDM Phase column: a Baseline file, or a single-phase file for one of BDM_APPR_NO_PHASE_PROVINCES. */
+function bdm_appr_no_phase_column(?int $filePhase, string $province): bool
+{
+    if ($filePhase === BDM_APPR_ALL_PHASES) {
+        return false;
+    }
+    return $filePhase === BDM_APPR_BASELINE || in_array($province, BDM_APPR_NO_PHASE_PROVINCES, true);
+}
+
+/**
+ * Marks the stored Sentech-against-USAASA comparison as out of date (approval data changed);
+ * bdm/approvals_compare.php rebuilds it on its next view.
+ */
+function bdm_appr_compare_invalidate(PDO $pdo): void
+{
+    $pdo->exec('DELETE FROM bdm_approval_compare_meta');
+}
+
+/**
+ * Makes sure the stored comparison for a phase filter ($phase null = any phase) is current,
+ * rebuilding it from the approvals files' rows when needed or when $force. Returns when it was built.
+ */
+function bdm_appr_compare_ensure(PDO $pdo, ?int $phase, bool $force = false): string
+{
+    $key = $phase === null ? 'any' : (string)$phase;
+    $built = $force ? false : $pdo->query('SELECT built_at FROM bdm_approval_compare_meta WHERE phase_key = ' . $pdo->quote($key))->fetchColumn();
+    if ($built) {
+        return $built;
+    }
+    $lock = $pdo->quote('bdm_appr_compare_' . $key);
+    $pdo->query("SELECT GET_LOCK($lock, 120)");
+    try {
+        // Another request may have built it while this one waited.
+        $built = $force ? false : $pdo->query('SELECT built_at FROM bdm_approval_compare_meta WHERE phase_key = ' . $pdo->quote($key))->fetchColumn();
+        if ($built) {
+            return $built;
+        }
+        $pdo->prepare('DELETE FROM bdm_approval_compare WHERE phase_key = ?')->execute([$key]);
+        // One row per STB serial: how often each agency approved it, and the province / phase each recorded.
+        $ins = $pdo->prepare("INSERT INTO bdm_approval_compare (phase_key, k, u, s, u_prov, s_prov, u_phase, s_phase, prov)
+            SELECT ?, r.stb_key, SUM(b.agency = 'USAASA'), SUM(b.agency = 'Sentech'),
+                   MIN(IF(b.agency = 'USAASA', b.province, NULL)), MIN(IF(b.agency = 'Sentech', b.province, NULL)),
+                   MIN(IF(b.agency = 'USAASA', r.phase, NULL)), MIN(IF(b.agency = 'Sentech', r.phase, NULL)),
+                   COALESCE(MIN(IF(b.agency = 'USAASA', b.province, NULL)), MIN(IF(b.agency = 'Sentech', b.province, NULL)))
+            FROM bdm_approval_rows r FORCE INDEX (idx_bdm_appr_row_compare) STRAIGHT_JOIN bdm_approval_batches b ON b.id = r.batch_id
+            WHERE b.agency IN ('USAASA', 'Sentech') AND r.stb_key IS NOT NULL AND r.decision <> 'rejected'" . ($phase !== null ? ' AND r.phase = ?' : '') . '
+            GROUP BY r.stb_key');
+        $ins->execute($phase !== null ? [$key, $phase] : [$key]);
+        $pdo->prepare('REPLACE INTO bdm_approval_compare_meta (phase_key, built_at) VALUES (?, NOW())')->execute([$key]);
+        return (string)$pdo->query('SELECT built_at FROM bdm_approval_compare_meta WHERE phase_key = ' . $pdo->quote($key))->fetchColumn();
+    } finally {
+        $pdo->query("SELECT RELEASE_LOCK($lock)");
+    }
+}
+
+/** "Phase 1".."Phase 4", "Baseline" for phase 0, "All phases" for a mixed file (-1). */
+function bdm_appr_phase_label(?int $phase): string
+{
+    return match (true) {
+        $phase === BDM_APPR_BASELINE => 'Baseline',
+        $phase === BDM_APPR_ALL_PHASES => 'All phases',
+        default => BDM_PHASES[$phase] ?? '',
+    };
+}
+
+/**
+ * The mandatory columns: field => [header as in the template, accepted header aliases (lowercase letters/digits)].
+ * $noPhaseColumn (a Baseline or Free State file): every column except BDM Phase.
+ */
+function bdm_appr_columns(bool $noPhaseColumn = false): array
+{
+    $cols = bdm_appr_all_columns();
+    if ($noPhaseColumn) {
+        unset($cols['phase_raw']);
+    }
+    return $cols;
+}
+
+/** Every column an approvals file may have. */
+function bdm_appr_all_columns(): array
 {
     return [
         'phase_raw' => ['BDM Phase', ['bdmphase', 'phase', 'projectphase']],
@@ -50,12 +146,13 @@ function bdm_appr_columns(): array
     ];
 }
 
-/** Maps the header row: [field => column index, missing template headers]. */
-function bdm_appr_map_header(array $header): array
+/** Maps the header row: [field => column index, missing mandatory headers]. */
+function bdm_appr_map_header(array $header, bool $noPhaseColumn = false): array
 {
     $keys = array_map(fn($h) => bdm_header_key((string)$h), $header);
     $map = $missing = [];
-    foreach (bdm_appr_columns() as $field => [$label, $aliases]) {
+    $mandatory = bdm_appr_columns($noPhaseColumn);
+    foreach (bdm_appr_all_columns() as $field => [$label, $aliases]) {
         foreach ($aliases as $alias) {
             $i = array_search($alias, $keys, true);
             if ($i !== false && !in_array($i, $map, true)) {
@@ -63,7 +160,9 @@ function bdm_appr_map_header(array $header): array
                 continue 2;
             }
         }
-        $missing[] = $label;
+        if (isset($mandatory[$field])) {
+            $missing[] = $label;
+        }
     }
     return [$map, $missing];
 }
@@ -78,12 +177,16 @@ function bdm_appr_date(string $raw): ?string
 /**
  * Turns one file row into a bdm_approval_rows record, with its exceptions.
  * $filePhase is the phase chosen for the file; a row whose BDM Phase differs is an exception.
+ * For a Baseline file (phase 0) there is no BDM Phase column: every row is a baseline row.
+ * With $noPhaseColumn (a Free State file) BDM Phase isn't mandatory: a row without one takes
+ * the chosen phase; one that has it is still checked against the chosen phase.
  */
-function bdm_appr_row(array $row, array $map, ?int $filePhase = null): array
+function bdm_appr_row(array $row, array $map, ?int $filePhase = null, bool $noPhaseColumn = false): array
 {
-    $get = fn(string $f) => trim(preg_replace('/\s+/u', ' ', (string)($row[$map[$f]] ?? '')));
+    $get = fn(string $f) => isset($map[$f]) ? trim(preg_replace('/\s+/u', ' ', (string)($row[$map[$f]] ?? ''))) : '';
     $cut = fn(string $v, int $n) => $v === '' ? null : mb_substr($v, 0, $n);
-    $cols = bdm_appr_columns();
+    $baseline = $filePhase === BDM_APPR_BASELINE;
+    $cols = bdm_appr_columns($baseline || $noPhaseColumn);
     $ex = [];
 
     $missing = [];
@@ -96,17 +199,22 @@ function bdm_appr_row(array $row, array $map, ?int $filePhase = null): array
         $ex[] = 'Missing: ' . implode(', ', $missing);
     }
 
-    $phaseRaw = $get('phase_raw');
-    $phase = null;
+    $phaseRaw = $baseline ? '' : $get('phase_raw');
+    // Baseline rows, and rows of a no-phase-column file that have no BDM Phase, take the chosen phase.
+    $phase = $baseline || ($noPhaseColumn && $phaseRaw === '') ? $filePhase : null;
+    $allPhases = $filePhase === BDM_APPR_ALL_PHASES;
     if ($phaseRaw !== '') {
         if (preg_match('/^(?:bdm\s*)?(?:phase|ph|p)?\s*-?\s*([1-4])$/i', $phaseRaw, $m)) {
             $phase = (int)$m[1];
+        } elseif (preg_match('/^(?:bdm\s*)?(?:phase\s*)?(baseline|base\s*line|base|0)$/i', $phaseRaw)) {
+            $phase = BDM_APPR_BASELINE;
         } else {
-            $ex[] = "BDM Phase \"$phaseRaw\" is not Phase 1, 2, 3 or 4";
+            $ex[] = "BDM Phase \"$phaseRaw\" is not Phase 1, 2, 3, 4 or Baseline";
         }
     }
-    if ($phase !== null && $filePhase !== null && $phase !== $filePhase) {
-        $ex[] = "BDM Phase $phase does not match the phase chosen for this file (Phase $filePhase)";
+    // An "All phases" file takes each row's own phase; any other file's rows must match the phase chosen.
+    if ($phase !== null && $filePhase !== null && !$allPhases && $phase !== $filePhase) {
+        $ex[] = 'BDM Phase ' . bdm_appr_phase_label($phase) . ' does not match the phase chosen for this file (' . bdm_appr_phase_label($filePhase) . ')';
     }
 
     $idRaw = $get('id_number');

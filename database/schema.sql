@@ -1754,6 +1754,36 @@ CREATE TABLE IF NOT EXISTS bdm_approval_rows (
     KEY idx_bdm_appr_row_id (id_key),
     CONSTRAINT fk_bdm_appr_row_batch FOREIGN KEY (batch_id) REFERENCES bdm_approval_batches(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+-- USAASA payment approvals (bdm/payments.php): each installation from a USAASA file goes
+-- pending (awaiting payment approval) -> approved (approved for payment) -> paid, recording who did each step.
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS payment_status ENUM('pending','approved','paid') NOT NULL DEFAULT 'pending';
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS payment_approved_by INT NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS payment_approved_at DATETIME NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS paid_by INT NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS paid_at DATETIME NULL;
+ALTER TABLE bdm_installations ADD COLUMN IF NOT EXISTS payment_note VARCHAR(255) NULL;
+ALTER TABLE bdm_installations ADD INDEX IF NOT EXISTS idx_bdm_inst_payment (agency, phase, payment_status);
+-- Sentech against USAASA approvals (bdm/approvals_compare.php): one row per STB serial and phase
+-- filter ('any', '0'..'4'), built from bdm_approval_rows when first needed and cleared (meta row
+-- deleted) whenever approval data changes. The index makes the build read rows in serial order.
+ALTER TABLE bdm_approval_rows ADD INDEX IF NOT EXISTS idx_bdm_appr_row_compare (stb_key, batch_id, phase, decision);
+CREATE TABLE IF NOT EXISTS bdm_approval_compare (
+    phase_key VARCHAR(10) NOT NULL,
+    k         VARCHAR(80) NOT NULL,
+    u         INT NOT NULL,
+    s         INT NOT NULL,
+    u_prov    VARCHAR(50) NULL,
+    s_prov    VARCHAR(50) NULL,
+    u_phase   TINYINT NULL,
+    s_phase   TINYINT NULL,
+    prov      VARCHAR(50) NULL,
+    PRIMARY KEY (phase_key, k),
+    KEY idx_bdm_appr_cmp_prov (phase_key, prov)
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS bdm_approval_compare_meta (
+    phase_key VARCHAR(10) NOT NULL PRIMARY KEY,
+    built_at  DATETIME NOT NULL
+) ENGINE=InnoDB;
 -- The phase chosen when importing an approvals file; rows whose BDM Phase differs are exceptions.
 ALTER TABLE bdm_approval_batches ADD COLUMN IF NOT EXISTS phase TINYINT NULL;
 ALTER TABLE bdm_approval_batches ADD INDEX IF NOT EXISTS idx_bdm_appr_batch_phase (phase);

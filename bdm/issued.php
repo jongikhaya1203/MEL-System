@@ -1,7 +1,7 @@
 <?php
 /**
  * BDM > Issued Stock — imports a file of issued set-top boxes and dishes (CSV
- * or Excel) for Phase 1, 2, 3 or 4, flags exceptions and duplicates (STB
+ * or Excel) for the Baseline or Phase 1, 2, 3 or 4, flags exceptions and duplicates (STB
  * serial, antenna/dish serial, ID number), and either only reports them
  * ("check only") or also adds the clean rows to the issued-stock baseline.
  * Flagged rows are approved or rejected on bdm/issued_batch.php.
@@ -29,25 +29,30 @@ if (isset($_GET['template'])) {
 }
 
 // --- Baseline export -------------------------------------------------------------
-$fPhase = isset(BDM_PHASES[(int)($_GET['phase'] ?? 0)]) ? (int)$_GET['phase'] : 0;
+// Phase filter: null = all phases, 0 = Baseline (?phase=baseline), 1-4.
+$fPhase = bdm_iss_phase_from($_GET['phase'] ?? '');
+$fParam = bdm_iss_phase_param($fPhase);
+$fLabel = $fPhase !== null ? bdm_iss_phase_label($fPhase) : '';
+$fSql = $fPhase !== null ? "phase = $fPhase" : '';
 // The two buttons: issued stock not installed / installed ('' = both, no import form).
 $status = isset(BDM_ISS_STATUSES[$_GET['status'] ?? '']) ? $_GET['status'] : '';
 // Where the stock comes from: SAPO or Sentech ('' = both).
 $src = in_array($_GET['src'] ?? '', BDM_ISS_SOURCES, true) ? $_GET['src'] : '';
-$link = fn(array $extra = []) => '?' . http_build_query(array_filter(array_merge(['status' => $status ?: null, 'src' => $src ?: null, 'phase' => $fPhase ?: null], $extra), fn($v) => $v !== null && $v !== '' && $v !== 0));
+// Pass a phase as bdm_iss_phase_param($n) so the Baseline (0) survives as "baseline".
+$link = fn(array $extra = []) => '?' . http_build_query(array_filter(array_merge(['status' => $status ?: null, 'src' => $src ?: null, 'phase' => $fParam], $extra), fn($v) => $v !== null && $v !== ''));
 $srcSql = $src ? 'source_org = ' . $pdo->quote($src) : '';
-$where = array_filter([$fPhase ? "phase = $fPhase" : '', $status ? 'install_status = ' . $pdo->quote($status) : '', $srcSql]);
+$where = array_filter([$fSql, $status ? 'install_status = ' . $pdo->quote($status) : '', $srcSql]);
 $scopeSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
 if (($_GET['export'] ?? '') === 'baseline') {
     header('Content-Type: text/csv; charset=utf-8');
-    header('Content-Disposition: attachment; filename="bdm_issued_stock_' . ($status ? $status . '_' : '') . ($fPhase ? "phase$fPhase" : 'all') . '_' . date('Ymd') . '.csv"');
+    header('Content-Disposition: attachment; filename="bdm_issued_stock_' . ($status ? $status . '_' : '') . ($fPhase === null ? 'all' : ($fPhase === BDM_ISS_BASELINE ? 'baseline' : "phase$fPhase")) . '_' . date('Ymd') . '.csv"');
     $out = fopen('php://output', 'w');
     fwrite($out, "\xEF\xBB\xBF");
     fputcsv($out, array_merge(['Phase'], array_column(bdm_iss_columns(), 0), ['Status', 'Imported', 'Installed recorded', 'SAPO / Sentech']));
     $s = $pdo->query('SELECT phase, distribution_number, issue_date, id_number, installer_name, stb_serial, dish_serial, box_type, source_file, stb_supplier, antenna_supplier, install_status, imported_at, installed_at, source_org
                       FROM bdm_issued' . $scopeSql . ' ORDER BY phase, issue_date, id');
     while ($r = $s->fetch(PDO::FETCH_NUM)) {
-        $r[0] = 'Phase ' . $r[0];
+        $r[0] = bdm_iss_phase_label((int)$r[0]);
         $r[11] = BDM_ISS_STATUSES[$r[11]][0] ?? $r[11];
         fputcsv($out, $r);
     }
@@ -59,7 +64,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
     set_time_limit(0);
     session_write_close(); // a long import mustn't block the user's other pages; reopened before flash()
-    $phase = (int)($_POST['phase'] ?? 0);
+    $phase = bdm_iss_phase_from($_POST['phase'] ?? ''); // null when none was chosen (0 is the Baseline)
     $postStatus = (string)($_POST['install_status'] ?? '');
     $postSource = (string)($_POST['source_org'] ?? '');
     $mode = ($_POST['mode'] ?? '') === 'baseline' ? 'baseline' : 'check';
@@ -72,13 +77,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Choose whether this is issued stock that is installed or not installed.';
     } elseif (!in_array($postSource, BDM_ISS_SOURCES, true)) {
         $error = 'Choose whether this stock is from SAPO or Sentech.';
-    } elseif (!isset(BDM_PHASES[$phase])) {
-        $error = 'Choose the phase this stock was issued for.';
+    } elseif ($phase === null) {
+        $error = 'Choose the phase this stock was issued for (Baseline or Phase 1–4).';
     } elseif (!bdm_iss_import_lock($pdo)) {
         $error = 'Another issued-stock import is still being processed, so this one was not started. Wait for it to finish (a large file takes a few minutes), '
             . 'then check the imported files below before importing again.';
     } elseif (empty($_POST['confirm_reimport']) && ($prevImport = bdm_iss_same_file($pdo, $fileHash, $phase, $postStatus, $postSource))) {
-        $error = 'This exact file was already imported for ' . BDM_PHASES[$phase] . ' (' . strtolower(BDM_ISS_STATUSES[$postStatus][0]) . ', ' . $postSource . ') on '
+        $error = 'This exact file was already imported for ' . bdm_iss_phase_label($phase) . ' (' . strtolower(BDM_ISS_STATUSES[$postStatus][0]) . ', ' . $postSource . ') on '
             . format_datetime($prevImport['imported_at']) . ' as import #' . $prevImport['id'] . ' (' . number_format($prevImport['total_rows']) . ' rows), so it was not imported again. '
             . 'Open that import from the list below, or tick "Import it again anyway" and choose the file again.';
     } elseif (($rows = bdm_progress_read_rows($file, $readError)) === null) {
@@ -158,7 +163,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             if (session_status() !== PHP_SESSION_ACTIVE) { session_start(); }
 
-            flash('success', BDM_ISS_STATUSES[$postStatus][1] . ' from ' . $postSource . ', ' . BDM_PHASES[$phase] . ': ' . number_format($st['total']) . ' row(s) checked — ' . number_format($st['clean']) . ' clean, '
+            flash('success', BDM_ISS_STATUSES[$postStatus][1] . ' from ' . $postSource . ', ' . bdm_iss_phase_label($phase) . ': ' . number_format($st['total']) . ' row(s) checked — ' . number_format($st['clean']) . ' clean, '
                 . number_format($st['exceptions']) . ' with exceptions, ' . number_format($st['duplicates']) . ' flagged as duplicates.'
                 . ($mode === 'baseline' ? ' ' . number_format($added) . ' clean row(s) added to the issued-stock baseline.' : ' Nothing was added to the baseline (check only).')
                 . ($st['promoted'] ? ' ' . number_format($st['promoted']) . ' of them moved stock already issued as not installed to installed.' : ($st['promotable'] && $mode !== 'baseline' ? ' ' . number_format($st['promotable']) . ' row(s) match stock issued as not installed and will move it to installed.' : ''))
@@ -178,31 +183,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // --- Baseline summary and imported files -------------------------------------------
 $statusWhere = array_filter([$status ? 'install_status = ' . $pdo->quote($status) : '', $srcSql]);
 $statusSql = $statusWhere ? ' WHERE ' . implode(' AND ', $statusWhere) : '';
-$phaseSrc = array_filter([$fPhase ? "phase = $fPhase" : '', $srcSql]);
+$phaseSrc = array_filter([$fSql, $srcSql]);
 $phaseSrcSql = $phaseSrc ? ' WHERE ' . implode(' AND ', $phaseSrc) : '';
-$byPhase = $pdo->query("SELECT phase, COUNT(*) n, SUM(install_status = 'installed') installed, SUM(install_status = 'not_installed') not_installed,
-                               COUNT(DISTINCT installer_name) installers, COUNT(DISTINCT distribution_number) distributions,
-                               MIN(issue_date) first_on, MAX(issue_date) last_on FROM bdm_issued$statusSql GROUP BY phase")->fetchAll(PDO::FETCH_UNIQUE);
-// Counts on the two buttons (within the chosen phase and SAPO / Sentech).
-$statusCounts = $pdo->query("SELECT install_status, COUNT(*) FROM bdm_issued$phaseSrcSql GROUP BY install_status")->fetchAll(PDO::FETCH_KEY_PAIR);
 $statusFiles = $pdo->query("SELECT install_status, COUNT(*) FROM bdm_issued_batches$phaseSrcSql GROUP BY install_status")->fetchAll(PDO::FETCH_KEY_PAIR);
-// Counts on the SAPO / Sentech filter (within the chosen phase and button).
-$srcWhere = array_filter([$fPhase ? "phase = $fPhase" : '', $status ? 'install_status = ' . $pdo->quote($status) : '']);
-$sourceCounts = $pdo->query('SELECT COALESCE(source_org, \'\'), COUNT(*) FROM bdm_issued' . ($srcWhere ? ' WHERE ' . implode(' AND ', $srcWhere) : '') . ' GROUP BY source_org')->fetchAll(PDO::FETCH_KEY_PAIR);
-$breakdowns = [
-    'SAPO / Sentech' => $pdo->query("SELECT COALESCE(source_org, 'Not recorded') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC")->fetchAll(),
-    'Box type' => $pdo->query("SELECT COALESCE(box_type, 'Not stated') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC LIMIT 10")->fetchAll(),
-    'STB supplier' => $pdo->query("SELECT COALESCE(stb_supplier, 'Not stated') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC LIMIT 10")->fetchAll(),
-    'Antenna supplier' => $pdo->query("SELECT COALESCE(antenna_supplier, 'Not stated') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC LIMIT 10")->fetchAll(),
-];
-$baseDups = [];
-foreach (BDM_ISS_CHECKS as $c => [, $label]) {
-    $baseDups[$label] = (int)$pdo->query("SELECT COUNT(*) FROM (SELECT {$c}_key FROM bdm_issued WHERE {$c}_key IS NOT NULL GROUP BY {$c}_key HAVING COUNT(*) > 1"
-        . ($fPhase ? " AND SUM(phase = $fPhase) > 0" : '') . ') d')->fetchColumn();
-}
+// The figures below each read the whole baseline, so they are cached until it changes (bdm_iss_cached).
+['byPhase' => $byPhase, 'statusCounts' => $statusCounts, 'sourceCounts' => $sourceCounts, 'breakdowns' => $breakdowns, 'baseDups' => $baseDups]
+    = bdm_iss_cached($pdo, "$status|$src|" . ($fPhase ?? 'all'), function () use ($pdo, $statusSql, $phaseSrcSql, $fSql, $fPhase, $status, $scopeSql) {
+    $byPhase = $pdo->query("SELECT phase, COUNT(*) n, SUM(install_status = 'installed') installed, SUM(install_status = 'not_installed') not_installed,
+                                   COUNT(DISTINCT installer_name) installers, COUNT(DISTINCT distribution_number) distributions,
+                                   MIN(issue_date) first_on, MAX(issue_date) last_on FROM bdm_issued$statusSql GROUP BY phase")->fetchAll(PDO::FETCH_UNIQUE);
+    // Counts on the two buttons (within the chosen phase and SAPO / Sentech).
+    $statusCounts = $pdo->query("SELECT install_status, COUNT(*) FROM bdm_issued$phaseSrcSql GROUP BY install_status")->fetchAll(PDO::FETCH_KEY_PAIR);
+    // Counts on the SAPO / Sentech filter (within the chosen phase and button).
+    $srcWhere = array_filter([$fSql, $status ? 'install_status = ' . $pdo->quote($status) : '']);
+    $sourceCounts = $pdo->query('SELECT COALESCE(source_org, \'\'), COUNT(*) FROM bdm_issued' . ($srcWhere ? ' WHERE ' . implode(' AND ', $srcWhere) : '') . ' GROUP BY source_org')->fetchAll(PDO::FETCH_KEY_PAIR);
+    $breakdowns = [
+        'SAPO / Sentech' => $pdo->query("SELECT COALESCE(source_org, 'Not recorded') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC")->fetchAll(),
+        'Box type' => $pdo->query("SELECT COALESCE(box_type, 'Not stated') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC LIMIT 10")->fetchAll(),
+        'STB supplier' => $pdo->query("SELECT COALESCE(stb_supplier, 'Not stated') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC LIMIT 10")->fetchAll(),
+        'Antenna supplier' => $pdo->query("SELECT COALESCE(antenna_supplier, 'Not stated') label, COUNT(*) n FROM bdm_issued$scopeSql GROUP BY label ORDER BY n DESC LIMIT 10")->fetchAll(),
+    ];
+    $baseDups = [];
+    foreach (BDM_ISS_CHECKS as $c => [, $label]) {
+        // Two steps: the duplicate keys come from the index alone (fast), then only those few are checked for the
+        // chosen phase. In one query MariaDB pushes the phase test into the grouping and reads every row.
+        $keys = $pdo->query("SELECT {$c}_key FROM bdm_issued WHERE {$c}_key IS NOT NULL GROUP BY {$c}_key HAVING COUNT(*) > 1")->fetchAll(PDO::FETCH_COLUMN);
+        if ($fPhase !== null && $keys) {
+            $inPhase = 0;
+            foreach (array_chunk($keys, 1000) as $chunk) {
+                $inPhase += (int)$pdo->query("SELECT COUNT(DISTINCT {$c}_key) FROM bdm_issued WHERE phase = $fPhase AND {$c}_key IN ("
+                    . implode(',', array_map([$pdo, 'quote'], $chunk)) . ')')->fetchColumn();
+            }
+            $baseDups[$label] = $inPhase;
+        } else {
+            $baseDups[$label] = count($keys);
+        }
+    }
+    return compact('byPhase', 'statusCounts', 'sourceCounts', 'breakdowns', 'baseDups');
+});
 // Each file's totals come from its stored summary (kept current on import and on every decision).
 $batches = $pdo->query("SELECT b.*, u.full_name FROM bdm_issued_batches b LEFT JOIN users u ON u.id = b.imported_by
-                  WHERE " . ($fPhase ? "b.phase = $fPhase" : '1 = 1') . ($status ? ' AND b.install_status = ' . $pdo->quote($status) : '')
+                  WHERE " . ($fPhase !== null ? "b.phase = $fPhase" : '1 = 1') . ($status ? ' AND b.install_status = ' . $pdo->quote($status) : '')
                   . ($src ? ' AND b.source_org = ' . $pdo->quote($src) : '') . ' ORDER BY b.imported_at DESC, b.id DESC LIMIT 100')->fetchAll();
 foreach ($batches as &$b) {
     $sum = bdm_iss_summary($pdo, $b);
@@ -210,7 +231,7 @@ foreach ($batches as &$b) {
            'in_baseline' => $sum['added'] + $sum['approved'], 'awaiting' => $sum['awaiting']];
 }
 unset($b);
-$selPhase = (int)($_POST['phase'] ?? $fPhase);
+$selPhase = isset($_POST['phase']) ? bdm_iss_phase_from($_POST['phase']) : $fPhase;
 $selMode = (string)($_POST['mode'] ?? 'check');
 $selSource = (string)($_POST['source_org'] ?? $src);
 
@@ -254,7 +275,7 @@ include __DIR__ . '/../includes/header.php';
     </div>
     <div class="actions-row" style="margin:0;">
         <a class="btn btn-secondary" href="?template=1">Download template</a>
-        <a class="btn btn-secondary" href="<?= e($link(['export' => 'baseline'])) ?>">Export <?= $status ? e(strtolower(BDM_ISS_STATUSES[$status][0])) . ' ' : '' ?>baseline<?= $fPhase ? ' (' . e(BDM_PHASES[$fPhase]) . ')' : '' ?> (CSV)</a>
+        <a class="btn btn-secondary" href="<?= e($link(['export' => 'baseline'])) ?>">Export <?= $status ? e(strtolower(BDM_ISS_STATUSES[$status][0])) . ' ' : '' ?>baseline<?= $fLabel !== '' ? ' (' . e($fPhase === BDM_ISS_BASELINE ? 'Baseline phase' : $fLabel) . ')' : '' ?> (CSV)</a>
     </div>
 </div>
 
@@ -265,7 +286,7 @@ include __DIR__ . '/../includes/header.php';
         <a class="iss-btn<?= $status === $key ? ' is-active' : '' ?>" href="<?= e($link(['status' => $key])) ?>">
             <span class="iss-btn-title"><?= $key === 'installed' ? '&#10003;' : '&#9203;' ?> <?= e($long) ?></span>
             <span class="iss-btn-n"><?= number_format($statusCounts[$key] ?? 0) ?></span>
-            <span class="hint">item(s) in the baseline<?= $fPhase ? ' for ' . e(BDM_PHASES[$fPhase]) : '' ?> · <?= number_format($statusFiles[$key] ?? 0) ?> file(s) imported</span>
+            <span class="hint">item(s) in the baseline<?= $fLabel !== '' ? ' for ' . e($fLabel) : '' ?> · <?= number_format($statusFiles[$key] ?? 0) ?> file(s) imported</span>
             <span class="iss-btn-cta"><?= $status === $key ? 'Showing — import below' : 'Open and import' ?> &rarr;</span>
         </a>
     <?php endforeach; ?>
@@ -273,9 +294,9 @@ include __DIR__ . '/../includes/header.php';
 <?php if ($status): ?><p style="margin:-6px 0 14px;"><a href="<?= e($link(['status' => null])) ?>">&larr; Show all issued stock</a></p><?php endif; ?>
 
 <nav class="pr-tabs" aria-label="Phase">
-    <a class="pr-tab<?= $fPhase === 0 ? ' is-active' : '' ?>" href="<?= e($link(['phase' => null])) ?>">All phases<small><?= number_format(array_sum(array_column($byPhase, 'n'))) ?></small></a>
-    <?php foreach (BDM_PHASES as $n => $label): ?>
-        <a class="pr-tab<?= $fPhase === $n ? ' is-active' : '' ?>" href="<?= e($link(['phase' => $n])) ?>"><?= e($label) ?><small><?= number_format($byPhase[$n]['n'] ?? 0) ?></small></a>
+    <a class="pr-tab<?= $fPhase === null ? ' is-active' : '' ?>" href="<?= e($link(['phase' => null])) ?>">All phases<small><?= number_format(array_sum(array_column($byPhase, 'n'))) ?></small></a>
+    <?php foreach (bdm_iss_phases() as $n => $label): ?>
+        <a class="pr-tab<?= $fPhase === $n ? ' is-active' : '' ?>" href="<?= e($link(['phase' => bdm_iss_phase_param($n)])) ?>"><?= e($label) ?><small><?= number_format($byPhase[$n]['n'] ?? 0) ?></small></a>
     <?php endforeach; ?>
 </nav>
 <nav class="pr-tabs" aria-label="SAPO or Sentech">
@@ -315,10 +336,11 @@ include __DIR__ . '/../includes/header.php';
             <div class="field full">
                 <label>Issued stock for phase</label>
                 <div class="phase-pick" role="radiogroup" aria-label="Phase">
-                    <?php foreach (BDM_PHASES as $n => $label): ?>
-                        <label><input type="radio" name="phase" value="<?= $n ?>" required <?= $selPhase === $n ? 'checked' : '' ?>> <?= e($label) ?></label>
+                    <?php foreach (bdm_iss_phases() as $n => $label): ?>
+                        <label><input type="radio" name="phase" value="<?= e((string)bdm_iss_phase_param($n)) ?>" required <?= $selPhase === $n ? 'checked' : '' ?>> <?= e($label) ?></label>
                     <?php endforeach; ?>
                 </div>
+                <span class="hint">Baseline is stock issued before Phase 1 started.</span>
             </div>
             <div class="field">
                 <label for="import_file">CSV or Excel (.xlsx) file</label>
@@ -357,14 +379,14 @@ include __DIR__ . '/../includes/header.php';
 <?php endif; ?>
 
 <div class="card">
-    <h2>Issued-stock baseline<?= $status ? ' — ' . e(strtolower(BDM_ISS_STATUSES[$status][0])) : '' ?><?= $src ? ' — ' . e($src) : '' ?><?= $fPhase ? ' — ' . e(BDM_PHASES[$fPhase]) : '' ?></h2>
+    <h2>Issued-stock baseline<?= $status ? ' — ' . e(strtolower(BDM_ISS_STATUSES[$status][0])) : '' ?><?= $src ? ' — ' . e($src) : '' ?><?= $fLabel !== '' ? ' — ' . e($fLabel) : '' ?></h2>
     <div class="table-wrap">
     <table>
         <thead><tr><th>Phase</th><th class="num">Items issued</th><th class="num">Installed</th><th class="num">Not installed</th><th class="num">Distributions</th><th class="num">Installers</th><th>Issued between</th></tr></thead>
         <tbody>
-        <?php foreach (BDM_PHASES as $n => $label): $p = $byPhase[$n] ?? null; ?>
+        <?php foreach (bdm_iss_phases() as $n => $label): $p = $byPhase[$n] ?? null; ?>
             <tr<?= $fPhase === $n ? ' style="background:var(--gray-bg);"' : '' ?>>
-                <td><a href="<?= e($link(['phase' => $n])) ?>"><?= e($label) ?></a></td>
+                <td><a href="<?= e($link(['phase' => bdm_iss_phase_param($n)])) ?>"><?= e($label) ?></a></td>
                 <td class="num"><?= number_format($p['n'] ?? 0) ?></td>
                 <td class="num"><?= number_format($p['installed'] ?? 0) ?></td>
                 <td class="num"><?= number_format($p['not_installed'] ?? 0) ?></td>
@@ -400,9 +422,9 @@ include __DIR__ . '/../includes/header.php';
 </div>
 
 <div class="card">
-    <h2>Imported files<?= $status ? ' — ' . e(strtolower(BDM_ISS_STATUSES[$status][0])) : '' ?><?= $src ? ' — ' . e($src) : '' ?><?= $fPhase ? ' — ' . e(BDM_PHASES[$fPhase]) : '' ?></h2>
+    <h2>Imported files<?= $status ? ' — ' . e(strtolower(BDM_ISS_STATUSES[$status][0])) : '' ?><?= $src ? ' — ' . e($src) : '' ?><?= $fLabel !== '' ? ' — ' . e($fLabel) : '' ?></h2>
     <?php if (!$batches): ?>
-        <p class="hint">No files imported<?= $fPhase ? ' for ' . e(BDM_PHASES[$fPhase]) : '' ?> yet.</p>
+        <p class="hint">No files imported<?= $fLabel !== '' ? ' for ' . e($fLabel) : '' ?> yet.</p>
     <?php else: ?>
     <div class="table-wrap">
     <table>
@@ -415,7 +437,7 @@ include __DIR__ . '/../includes/header.php';
                 <td><a href="<?= $url ?>"><?= e($b['file_name']) ?></a></td>
                 <td><?= $b['install_status'] === 'installed' ? '<span class="badge badge-closed">&#10003; Installed</span>' : '<span class="badge badge-progress">&#9203; Not installed</span>' ?></td>
                 <td><?= e($b['source_org'] ?? '—') ?></td>
-                <td><?= e(BDM_PHASES[(int)$b['phase']] ?? '') ?></td>
+                <td><?= e(bdm_iss_phase_label((int)$b['phase'])) ?></td>
                 <td><?= $b['mode'] === 'baseline' ? 'Updated baseline' : 'Check only' ?></td>
                 <td class="num"><?= number_format($b['total_rows']) ?></td>
                 <td class="num"><?= number_format($b['clean']) ?></td>
