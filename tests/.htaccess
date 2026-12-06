@@ -1,0 +1,2 @@
+# Tests run from the command line only (php tests/run.php) — never serve them over the web.
+Require all denied

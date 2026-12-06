@@ -1206,6 +1206,41 @@ backups, POPIA documentation, version control) were written up
 separately as a standalone assessment — ask for the artifact link if you
 don't have it.
 
+## Automated tests (`tests/`)
+
+`php tests/run.php` runs the suite. `--unit` runs only the tests that
+need no database; `--filter=pay` runs only matching tests. There's no
+Composer or PHPUnit: a small runner lives in `tests/lib.php`, in keeping
+with the rest of the project.
+
+- **Database tests never touch live data.** They run against
+  `usaasa_mel_test`, which is dropped and rebuilt from
+  `database/schema.sql`, with the audit triggers, on every run. It is
+  emptied before each test, and the runner refuses any database name not
+  ending in `_test`. It is created with the administrator account
+  (`MEL_DB_ADMIN_USER` / `db-admin.ini` / config).
+- **What's covered:**
+  - USAASA payment holds, segregation of duties, history and overrides;
+  - the audit trail: what's logged, redaction, append-only, bulk imports
+    and BDM decisions;
+  - POPIA erasure and its audit scrub, access logging and unmasking;
+  - reconciliation categories, cross-checks and staleness;
+  - sign-in throttling, and the least-privilege grants;
+  - TOTP (RFC 6238 vectors), recovery codes and session limits;
+  - backup encryption and tamper detection;
+  - import parsing (dates, CSV separators, PivotTable/header detection);
+  - SA ID numbers, risk ratings and indicator progress.
+
+  Warnings and notices fail a test.
+- **CI.** `.github/workflows/tests.yml` runs a PHP syntax check of every
+  file and the whole suite against MariaDB 10.4 on every push and pull
+  request.
+- **Adding tests.** Create a `tests/*_test.php` file and register cases
+  with `test('…', fn() => …)` or `db_test('…', function (PDO $pdo) { … })`.
+  `insert_row()` fills in required columns a test doesn't care about, and
+  `make_user()`, `make_installation()` and the other helpers create
+  common fixtures.
+
 ## Notes
 
 - Plain PHP (PDO + prepared statements), sessions for auth, CSRF tokens on

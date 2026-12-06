@@ -1,0 +1,45 @@
+# Runs on every push and pull request: PHP syntax check of every file, then the test suite
+# (tests/run.php) against a throwaway MariaDB 10.4 — the version the servers run.
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci-root"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mysqli, pdo_mysql, zip, gd, openssl, mbstring, zlib
+          coverage: none
+
+      - name: PHP syntax check
+        run: |
+          fail=0
+          while IFS= read -r -d '' f; do
+            php -l "$f" > /dev/null || fail=1
+          done < <(find . -name '*.php' -not -path './vendor/*' -print0)
+          exit $fail
+
+      - name: Test suite
+        env:
+          MEL_TEST_DB_HOST: 127.0.0.1
+          MEL_TEST_DB_PORT: '3306'
+          MEL_TEST_DB_USER: root
+          MEL_TEST_DB_PASS: ci-root
+        run: php tests/run.php
