@@ -12,6 +12,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/csrf.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/indigent_registry.php';
+require_once __DIR__ . '/../includes/indigent_exception_advice.php';
 require_role(['admin', 'manager']);
 
 $fields = indigent_registry_fields();
@@ -139,6 +140,9 @@ foreach ($pdo->query($countSql) as $r) {
     $fieldCounts[$r['field']][$r['problem']] = (int)$r['n'];
 }
 uksort($fieldCounts, fn($a, $b) => array_sum($fieldCounts[$b]) <=> array_sum($fieldCounts[$a]));
+// Recommended plan (includes/indigent_exception_advice.php): what to do with each field's gaps, with estimates.
+$plan = (!$needBuild && $fieldCounts) ? indigent_exception_plan($pdo, $batchId) : null;
+$actionBadge = ['fix' => ['Fill from record', 'badge-closed'], 'drop' => ['Stop requiring', 'badge-open'], 'accept' => ['Accept with gap', 'badge-progress'], 'hold' => ['Correct first', 'badge-overdue']];
 
 // Total rows in view: index count without a field filter; from the counts with one.
 if ($field === '') {
@@ -212,6 +216,44 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php endif; ?>
 
+<?php if ($plan && $plan['steps']):
+    $nf = fn($n) => $n >= 10000 ? number_format(round($n, -3)) : number_format($n);
+    [$holdLo, $holdHi] = $plan['hold_range'];
+    $importable = min($plan['total'] - $holdLo, $plan['steps'][0]['rows'] + $plan['steps'][1]['rows'] + $plan['steps'][2]['rows']); ?>
+<div class="card" id="planCard" style="border-left:4px solid var(--orange, #f29900);">
+    <h2 style="margin-bottom:4px;">Recommended plan for the <?= number_format($plan['total']) ?> rows awaiting a decision<?= $batchId ? ' in batch #' . $batchId : '' ?></h2>
+    <p style="margin-top:0;">Following the four steps in order would import about <strong><?= $nf($importable) ?></strong> rows
+        (<?= $plan['total'] ? number_format(floor($importable / $plan['total'] * 1000) / 10, 1) : 0 ?>%) and leave <strong><?= $holdLo === $holdHi ? number_format($holdHi) : number_format($holdLo) . '–' . number_format($holdHi) ?></strong>
+        for correction. Nothing changes until you run a step; the page re-plans after each one.</p>
+    <p class="hint" style="margin-top:-6px;">How the plan is made: each field is judged by what it is for (identity, eligibility and location are never guessed) and by the evidence in this data —
+        how often it is blank across the whole batch, and whether the same record holds the value. Row estimates come from <?= number_format($plan['sample']) ?> rows sampled across the batch;
+        the rows needing correction are counted exactly.</p>
+    <ol class="plan-steps">
+        <?php foreach ($plan['steps'] as $i => $s): ?>
+            <li class="<?= $s['fields'] ? '' : 'is-empty' ?>">
+                <div class="plan-head">
+                    <strong><?= e($s['title']) ?></strong>
+                    <span class="plan-rows"><?= $s['fields'] ? ($s['key'] === 'hold' ? 'up to ' . number_format($s['rows']) : '≈ ' . $nf($s['rows'])) . ' rows' : 'nothing to do' ?></span>
+                </div>
+                <?php if ($s['fields']): ?>
+                    <div class="plan-fields">
+                        <?php foreach ($s['fields'] as $f): ?>
+                            <span class="plan-chip" title="<?= e($f['reason']) ?>"><?= e($f['label']) ?> <small><?= number_format($f['missing'] + $f['invalid']) ?></small></span>
+                        <?php endforeach; ?>
+                    </div>
+                    <p class="hint" style="margin:6px 0;"><?= e($s['what']) ?> <span class="plan-why">Why: <?= e($s['fields'][0]['reason']) ?><?= count($s['fields']) > 1 ? ' (hover a field for its reason)' : '' ?></span></p>
+                    <?php if ($s['needs_batch'] && !$batchId): ?>
+                        <span class="hint">Choose a batch above (“Show”) to use this step — required fields are set per batch.</span>
+                    <?php else: ?>
+                        <button type="button" class="btn btn-sm<?= $i === 0 || ($i === 1 && !$plan['steps'][0]['fields']) ? '' : ' btn-secondary' ?>" data-plan="<?= $s['key'] ?>">Run step <?= $i + 1 ?></button>
+                    <?php endif; ?>
+                <?php endif; ?>
+            </li>
+        <?php endforeach; ?>
+    </ol>
+</div>
+<?php endif; ?>
+
 <div class="card">
     <h2>Fields with missing data<?= $batchId ? ' — batch #' . $batchId : '' ?></h2>
     <?php if ($needBuild): ?>
@@ -223,13 +265,17 @@ include __DIR__ . '/../includes/header.php';
     <p class="hint" style="margin-top:0;">Rows awaiting a decision, by the column causing the exception (a row with several gaps counts under each). Click a field to show only those rows.</p>
     <div class="table-wrap">
     <table>
-        <thead><tr><th>Field</th><th>Missing</th><th>Invalid</th><th></th></tr></thead>
+        <thead><tr><th>Field</th><th>Missing</th><th>Invalid</th><th>Recommendation</th><th></th></tr></thead>
         <tbody>
-        <?php foreach ($fieldCounts as $f => $c): ?>
+        <?php foreach ($fieldCounts as $f => $c): $rec = $plan['fields'][$f] ?? null; ?>
             <tr<?= $f === $field ? ' style="background:#fff8e8;"' : '' ?>>
                 <td><strong><?= e($f) ?></strong> <span class="hint"><?= e($fields[$f][0] ?? '') ?></span></td>
                 <td><?= number_format($c['missing'] ?? 0) ?></td>
                 <td><?= number_format($c['invalid'] ?? 0) ?></td>
+                <td style="max-width:460px;"><?php if ($rec): [$al, $ab] = $actionBadge[$rec['action']]; ?>
+                        <span class="badge <?= $ab ?>"><?= e($al) ?></span> <span class="hint"><?= e($rec['role_label']) ?></span>
+                        <div class="hint" style="margin-top:2px;"><?= e($rec['reason']) ?></div>
+                    <?php endif; ?></td>
                 <td><a href="?<?= http_build_query(array_filter(['batch' => $batchId ?: null, 'field' => $f])) ?>">Show rows</a></td>
             </tr>
         <?php endforeach; ?>
@@ -315,6 +361,14 @@ include __DIR__ . '/../includes/header.php';
     .prog > div { height: 100%; width: 0; background: var(--orange, #f29900); transition: width .3s ease; }
     .check-columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 16px; margin-top: 12px; font-size: 13px; }
     .check-columns label { display: flex; align-items: center; gap: 6px; font-weight: normal; margin: 0; }
+    .plan-steps { margin: 10px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 12px; }
+    .plan-steps li { padding-left: 4px; }
+    .plan-steps li.is-empty { color: #8a96a0; }
+    .plan-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+    .plan-rows { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--brand, #1d3b53); }
+    .plan-fields { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    .plan-chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--gray-bg, #f3f5f7); border: 1px solid var(--border, #dde3e8); cursor: help; }
+    .plan-chip small { opacity: .7; margin-left: 2px; }
 </style>
 <script>
 (function () {
@@ -323,6 +377,7 @@ include __DIR__ . '/../includes/header.php';
     var BATCH = <?= $batchId ?>, FIELD = <?= json_encode($field) ?>, TOTAL = <?= json_encode($total) ?>;
     var NEED_BUILD = <?= json_encode($needBuild) ?>;
     var DEFAULTS = <?= json_encode(indigent_registry_default_checked()) ?>;
+    var PLAN = <?= json_encode($plan ? ['drop' => $plan['drop_fields'], 'checked' => $plan['checked'], 'steps' => array_map(fn($s) => ['key' => $s['key'], 'title' => $s['title'], 'rows' => $s['rows']], $plan['steps'])] : null) ?>;
     var $ = function (id) { return document.getElementById(id); };
     function nf(n) { return Number(n || 0).toLocaleString(); }
     function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -365,7 +420,7 @@ include __DIR__ . '/../includes/header.php';
         $('bulkTitle').textContent = title;
         window.scrollTo(0, 0);
         window.onbeforeunload = function () { return 'Still working.'; };
-        var cursor = 0, sums = { processed: 0, imported: 0, rejected: 0, moved: 0, remaining_exceptions: 0 }, errors = 0;
+        var cursor = 0, sums = { processed: 0, imported: 0, rejected: 0, moved: 0, remaining_exceptions: 0, fixed: 0 }, errors = 0;
         try {
             while (true) {
                 var s;
@@ -380,9 +435,10 @@ include __DIR__ . '/../includes/header.php';
                 cursor = s.cursor;
                 Object.keys(sums).forEach(function (k) { sums[k] += s[k] || 0; });
                 if (TOTAL) { $('bulkBar').style.width = Math.min(100, Math.round(sums.processed / TOTAL * 100)) + '%'; }
-                $('bulkStats').textContent = nf(sums.processed) + (TOTAL ? ' of ' + nf(TOTAL) : '') + ' rows handled: ' + nf(sums.imported) + ' imported, '
+                $('bulkStats').textContent = nf(sums.processed) + (TOTAL ? ' of ' + nf(TOTAL) : '') + ' rows handled: '
+                    + (op === 'autofix' ? nf(sums.fixed) + ' filled from the record, ' : '') + nf(sums.imported) + ' imported, '
                     + nf(sums.rejected) + ' rejected (duplicates), ' + nf(sums.moved) + ' moved to cleansing'
-                    + (op === 'recheck' ? ', ' + nf(sums.remaining_exceptions) + ' still need a decision' : '') + '.';
+                    + (['recheck', 'autofix', 'accept_noncritical', 'cleanse_critical'].indexOf(op) !== -1 ? ', ' + nf(sums.remaining_exceptions) + ' still need a decision' : '') + '.';
                 if (s.done) { break; }
             }
             $('bulkBar').style.width = '100%';
@@ -419,6 +475,28 @@ include __DIR__ . '/../includes/header.php';
             });
         });
     }
+
+    // Recommended plan steps (includes/indigent_exception_advice.php). Each runs over every row awaiting a decision.
+    document.querySelectorAll('[data-plan]').forEach(function (b) {
+        b.addEventListener('click', function () {
+            var key = b.getAttribute('data-plan');
+            var step = PLAN.steps.filter(function (s) { return s.key === key; })[0];
+            var msg = {
+                drop: 'Stop requiring ' + PLAN.drop.length + ' field(s) for batch #' + BATCH + ' and re-check its rows? Rows whose only problems were these blanks are imported (about ' + nf(step.rows) + ').',
+                fix: 'Fill blank fields from the same record (each change is logged) and import the rows that are then complete (about ' + nf(step.rows) + ')?',
+                accept: 'Import the rows whose only remaining gaps are minor (about ' + nf(step.rows) + '), with the gaps recorded on each application?',
+                hold: 'Move the rows that still have an identity, eligibility, location or document problem (up to ' + nf(step.rows) + ') to the cleansing queue?'
+            }[key];
+            if (!confirm(msg)) { return; }
+            FIELD = '';
+            if (key === 'drop') {
+                var keep = PLAN.checked.filter(function (f) { return PLAN.drop.indexOf(f) === -1; });
+                bulk('recheck', { 'checked[]': keep }, 'Step 1: ' + step.title + '…');
+            } else {
+                bulk({ fix: 'autofix', accept: 'accept_noncritical', hold: 'cleanse_critical' }[key], {}, step.title + '…');
+            }
+        });
+    });
 
     document.querySelectorAll('[data-rc]').forEach(function (b) {
         b.addEventListener('click', function () {

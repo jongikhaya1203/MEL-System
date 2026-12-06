@@ -103,7 +103,7 @@ if ($action === 'bulk') {
     // Exception-report bulk actions, optionally across all batches (batch=0).
     set_time_limit(300);
     $op = (string)($_POST['op'] ?? '');
-    if (!in_array($op, ['accept', 'cleanse', 'recheck'], true)) {
+    if (!in_array($op, ['accept', 'cleanse', 'recheck', 'autofix', 'accept_noncritical', 'cleanse_critical'], true)) {
         api_out(['error' => 'Unknown bulk action.'], 400);
     }
     if ($batchId > 0) {
@@ -118,7 +118,13 @@ if ($action === 'bulk') {
         $field = '';
     }
     $newChecked = $op === 'recheck' ? array_values(array_intersect(array_keys($fields), (array)($_POST['checked'] ?? []))) : null;
-    api_out(indigent_registry_bulk_step($pdo, $op, $batchId, $field, (int)($_POST['cursor'] ?? 0), $userId, $newChecked, 20.0));
+    // accept_noncritical: only the fields the recommended plan treats as not needed (recomputed here, never taken from the browser).
+    $fieldsList = null;
+    if (in_array($op, ['accept_noncritical', 'cleanse_critical'], true)) {
+        require_once __DIR__ . '/../includes/indigent_exception_advice.php';
+        $fieldsList = indigent_advice_noncritical_fields();
+    }
+    api_out(indigent_registry_bulk_step($pdo, $op, $batchId, $field, (int)($_POST['cursor'] ?? 0), $userId, $newChecked, 20.0, $fieldsList));
 }
 
 if ($action === 'rec') {

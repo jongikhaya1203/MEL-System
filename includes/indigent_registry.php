@@ -971,8 +971,20 @@ function indigent_registry_counts_rebuild_step(PDO $pdo, int $batchId, float $bu
  *             replaced first); rows that are now clean are imported, the rest stay.
  * $cursor is the last staged row id handled; pass back the returned cursor until done.
  */
-function indigent_registry_bulk_step(PDO $pdo, string $op, int $batchId, string $field, int $cursor, int $userId, ?array $newChecked = null, float $budget = 20.0): array
+/**
+ * One time-boxed step of an exception-report action over every matching row (id > $cursor):
+ *   accept / cleanse / recheck — as on the page;
+ *   autofix            — fill flagged fields from the same record (includes/indigent_recommend.php rules,
+ *                        each change logged), then import the rows left with no issues;
+ *   accept_noncritical — import the rows whose remaining issues are all in $fieldsList (the fields the
+ *                        recommended plan treats as not needed to decide or install), gaps recorded;
+ *   cleanse_critical   — move to cleansing only the rows with an issue outside $fieldsList.
+ */
+function indigent_registry_bulk_step(PDO $pdo, string $op, int $batchId, string $field, int $cursor, int $userId, ?array $newChecked = null, float $budget = 20.0, ?array $fieldsList = null): array
 {
+    if ($op === 'autofix') {
+        require_once __DIR__ . '/indigent_recommend.php';
+    }
     $started = microtime(true);
     $where = "status = 'exception' AND id > ?";
     $params = [$cursor];
@@ -1011,6 +1023,48 @@ function indigent_registry_bulk_step(PDO $pdo, string $op, int $batchId, string 
                 $move->execute([$userId, $row['id']]);
                 indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $old, -1);
                 $out['moved']++;
+                continue;
+            }
+            if ($op === 'autofix') {
+                $recs = indigent_recommendations_for_row(json_decode($row['data'], true) ?: [], $old, indigent_rec_rejected($pdo, [(int)$row['id']])[(int)$row['id']] ?? []);
+                if (!$recs) {
+                    $out['remaining_exceptions']++;
+                    continue;
+                }
+                $new = indigent_rec_apply($pdo, $row, $recs, $userId); // updates the row's data and issues, logs each change
+                indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $old, -1);
+                $out['fixed'] = ($out['fixed'] ?? 0) + 1;
+                if ($new) {
+                    indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $new, 1);
+                    $out['remaining_exceptions']++;
+                    continue;
+                }
+                $fresh = $pdo->query('SELECT * FROM indigent_import_rows WHERE id = ' . (int)$row['id'])->fetch();
+                $fresh['issues'] = '[]'; // already taken out of the counts above
+                $r = indigent_registry_resolve_row($pdo, $fresh, 'autofixed', $userId);
+                $r['status'] === 'imported' ? $out['imported']++ : $out['rejected']++;
+                continue;
+            }
+            if ($op === 'cleanse_critical') {
+                // Only rows with at least one issue outside the minor fields; the rest stay for steps 1-3.
+                $fieldsOk = array_flip($fieldsList ?? []);
+                if (!array_filter($old, fn($i) => !isset($fieldsOk[$i['field']]))) {
+                    $out['remaining_exceptions']++;
+                    continue;
+                }
+                $move->execute([$userId, $row['id']]);
+                indigent_registry_counts_row($pdo, (int)$row['batch_id'], (int)$row['id'], $old, -1);
+                $out['moved']++;
+                continue;
+            }
+            if ($op === 'accept_noncritical') {
+                $fieldsOk = array_flip($fieldsList ?? []);
+                if (!$old || array_filter($old, fn($i) => !isset($fieldsOk[$i['field']]))) {
+                    $out['remaining_exceptions']++;
+                    continue;
+                }
+                $r = indigent_registry_resolve_row($pdo, $row, 'accepted_noncritical', $userId);
+                $r['status'] === 'imported' ? $out['imported']++ : $out['rejected']++;
                 continue;
             }
             if ($op === 'recheck') {
