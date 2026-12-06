@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/csrf.php'; // the Log out button posts a CSRF token
 $user = current_user();
 $siteSettings = get_site_settings($pdo);
 
@@ -310,9 +311,16 @@ $navBadges = $user ? nav_badge_counts($pdo) + nav_digital_badge($pdo, $user) : [
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M14 9l2 2"/></svg>
                 <span>Change password</span></a>
             <?php endif; ?>
-            <a class="logout" href="<?= APP_BASE_URL ?>/logout.php">
+            <a href="<?= APP_BASE_URL ?>/account/mfa.php">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+                <span>Two-step sign-in<?= empty($user['mfa_verified']) ? ' (off)' : '' ?></span></a>
+            <?php // Logging out is a POST with the CSRF token, so another site can't sign users out. ?>
+            <form method="post" action="<?= APP_BASE_URL ?>/logout.php" style="margin:0;">
+                <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                <button type="submit" class="logout" style="background:none; border:0; padding:0; font:inherit; color:inherit; cursor:pointer; display:flex; align-items:center; gap:inherit; width:100%; text-align:left;">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l4-4-4-4M14 12H4"/></svg>
-                <span>Log out</span></a>
+                <span>Log out</span></button>
+            </form>
         </div>
     </aside>
     <div class="main-col">

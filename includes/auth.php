@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/portal_roles.php';
+require_once __DIR__ . '/security.php';
 
 function current_user(): ?array
 {
@@ -18,16 +19,27 @@ function require_login(): void
         header('Location: ' . APP_BASE_URL . '/login.php');
         exit;
     }
+    // Idle / absolute session limits (includes/security.php).
+    if (!session_still_valid()) {
+        $_SESSION['flash'][] = ['type' => 'info', 'message' => 'You were signed out after ' . SESSION_IDLE_MINUTES . ' minutes without activity (or ' . SESSION_MAX_HOURS . ' hours in total). Please sign in again.'];
+        header('Location: ' . APP_BASE_URL . '/login.php');
+        exit;
+    }
     $user = current_user();
     $current = basename($_SERVER['SCRIPT_NAME']);
+    $relPath = substr($_SERVER['SCRIPT_NAME'], strlen(APP_BASE_URL));
     if (!empty($user['must_change_password']) && $current !== 'change_password.php' && $current !== 'logout.php') {
         header('Location: ' . APP_BASE_URL . '/change_password.php');
+        exit;
+    }
+    // An account whose role requires two-step sign-in sets it up before anything else.
+    if (!empty($user['mfa_enroll_required']) && !in_array($relPath, ['/account/mfa.php', '/logout.php', '/change_password.php'], true)) {
+        header('Location: ' . APP_BASE_URL . '/account/mfa.php');
         exit;
     }
 
     // Programme portal accounts (BDM / Broadband — includes/portal_roles.php)
     // only reach their own pages; the dashboard sends them to their home page.
-    $relPath = substr($_SERVER['SCRIPT_NAME'], strlen(APP_BASE_URL));
     $portal = $user['portal_role'] ?? null;
     if ($portal && !portal_path_allowed($portal, $relPath)) {
         $home = portal_roles()[$portal]['home'];
@@ -108,7 +120,12 @@ function login_user(array $user): void
         'is_super_admin' => (bool)($user['is_super_admin'] ?? false),
         'auth_source' => $user['auth_source'] ?? 'local',
         'must_change_password' => (bool)($user['must_change_password'] ?? false),
+        // Role requires two-step sign-in but it isn't set up yet: require_login() sends them to account/mfa.php.
+        'mfa_enroll_required' => mfa_required_for_role($user['role']) && !mfa_enabled($user),
+        'mfa_verified' => mfa_enabled($user),
     ];
+    $_SESSION['login_at'] = $_SESSION['last_activity'] = time();
+    unset($_SESSION['mfa_pending']);
 }
 
 function logout_user(): void

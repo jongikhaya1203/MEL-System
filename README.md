@@ -646,6 +646,62 @@ ID, user, action and date, and export to CSV.
   issued-stock registers. Their ID numbers are masked and exports are
   logged, but they are removed only through *Delete imported data*.
 
+## Sign-in security (`includes/security.php`, `includes/totp.php`)
+
+- **Two-step sign-in (TOTP).** Works with Microsoft Authenticator, Google
+  Authenticator and similar apps.
+  - **Required** for `admin`, `manager` and `approver` accounts
+    (`MFA_REQUIRED_ROLES`; portal roles act as their base role, so BDM
+    and Broadband managers are included). These accounts are sent to
+    *Two-step sign-in* (`account/mfa.php`) until it's set up. Anyone
+    else may turn it on there.
+  - **Setup.** Scan the QR code, or type the setup key when offline.
+    Then enter a code. Ten one-time recovery codes are shown once.
+  - **Sign-in.** After the password (or Active Directory) step,
+    `mfa_verify.php` asks for the 6-digit code or a recovery code.
+  - **Safeguards.** A code can't be used twice. Five wrong codes lock
+    the account like wrong passwords do.
+  - **Storage.** The secret is encrypted with `config/app_key.php`.
+    Recovery codes are stored hashed. Both are only ever logged as
+    `[redacted]`.
+  - **Lost phone.** A super admin can reset a user's two-step sign-in
+    under Users > Edit (not their own), and this is logged.
+- **Session limits.** Users are signed out after 30 minutes without a
+  page request, and after 12 hours regardless (`SESSION_IDLE_MINUTES`,
+  `SESSION_MAX_HOURS`; override in `config.local.php`). Session cookies
+  are HttpOnly and SameSite=Lax, Secure when the site is served over
+  HTTPS, and only IDs the server issued are accepted (strict mode).
+- **Throttling.** After 20 failed sign-ins from one network address in
+  15 minutes, that address is refused for the rest of the window, on
+  top of the per-account lockout. Every attempt (password and code) is
+  recorded in `login_attempts`, which is kept for 180 days.
+- **Log out** is a POST carrying the CSRF token. A plain link to
+  `logout.php` only shows a confirmation.
+- **Errors** don't reveal database details. Connection failures are
+  logged, and users see a generic message. `cron/flag_overdue.php` runs
+  from the command line only.
+
+### Least-privilege database account (`deploy/create_app_db_user.php`)
+
+The application should not connect as `root`.
+`php deploy/create_app_db_user.php --write-config` creates `mel_app`
+and switches `config.local.php` to it (a backup is kept as
+`config.local.php.bak`). What it can do (`includes/db_privileges.php`):
+
+- read and write rows, table by table, and create temporary tables;
+- nothing else: no schema changes, no triggers, no other databases, no
+  MySQL system tables;
+- on the log tables (audit trail, access logs, payment history, deadline
+  revisions, notifications), SELECT and INSERT only, apart from the two
+  columns the code must update.
+
+After the switch, run schema updates with an administrator account. In
+PowerShell:
+`$env:MEL_DB_ADMIN_USER='root'; $env:MEL_DB_ADMIN_PASS='...'; php deploy/apply_schema.php`.
+This also re-applies the account's grants so new tables are covered.
+The Audit Trail page then notes that the triggers are checked by the
+deploy script, because the application account can't see them.
+
 ## Documentation (Training Manual, Enterprise & Security Architecture)
 
 Three reference documents under **Administration → Documentation**

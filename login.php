@@ -43,9 +43,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $portal) {
                 }
             }
             $error = "This isn't a {$portal['label']} account." . ($right ? " Go back and choose \u{201C}$right\u{201D} to sign in." : '');
+            login_attempt_record($pdo, $u['username'], true, 'wrong_portal');
             return;
         }
+        // Two-step sign-in: the password is right, now the authenticator code (mfa_verify.php).
+        // The lockout counter is reset only once the code is right too.
+        if (mfa_enabled($u)) {
+            session_regenerate_id(true);
+            $_SESSION['mfa_pending'] = ['id' => (int)$u['id'], 'at' => time(), 'fails' => 0];
+            login_attempt_record($pdo, $u['username'], true, 'password_ok');
+            redirect('/mfa_verify.php');
+        }
         $pdo->prepare('UPDATE users SET failed_login_attempts = 0, locked_until = NULL, last_login_at = NOW() WHERE id = ?')->execute([$u['id']]);
+        login_attempt_record($pdo, $u['username'], true, 'success');
         login_user($u);
         redirect('/index.php');
     };
@@ -60,8 +70,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $portal) {
         $adError = 'Directory sign-in is currently switched off. Contact the system administrator.';
     }
 
-    if ($isLocked($user)) {
+    $throttled = login_throttle_message($pdo);
+    if ($throttled) {
+        $error = $throttled;
+        login_attempt_record($pdo, $username, false, 'throttled');
+    } elseif ($isLocked($user)) {
         $error = $lockedMessage($user);
+        login_attempt_record($pdo, $username, false, 'locked');
     } elseif ($tryAd && ($adUser = ad_login($pdo, $username, $password, $user ?: null, $adError))) {
         if ($isLocked($adUser)) {
             $error = $lockedMessage($adUser);
@@ -77,6 +92,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $portal) {
         // only a genuine wrong-password counts towards the lockout.
         $specificAdError = $adError && $adError !== 'Invalid username or password.';
         $error = $specificAdError ? $adError : 'Invalid username or password.';
+        login_attempt_record($pdo, $username, false, $specificAdError ? 'directory_error' : ($user ? 'bad_password' : 'unknown_user'));
         if ($user && !$specificAdError) {
             $attempts = (int)$user['failed_login_attempts'] + 1;
             if ($attempts >= MAX_LOGIN_ATTEMPTS) {

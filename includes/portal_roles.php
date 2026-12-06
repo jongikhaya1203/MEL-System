@@ -106,7 +106,7 @@ function portal_path_allowed(string $portalRole, string $relPath): bool
         return true;
     }
     // import_progress.php only ever returns the user's own import progress (see includes/import_progress.php).
-    if (in_array($relPath, ['/change_password.php', '/logout.php', '/login.php', '/import_progress.php'], true)) {
+    if (in_array($relPath, ['/change_password.php', '/logout.php', '/login.php', '/import_progress.php', '/account/mfa.php', '/mfa_verify.php'], true)) {
         return true;
     }
     $relPath = strtok($relPath, '?');

@@ -232,7 +232,10 @@ include __DIR__ . '/../includes/header.php';
     </div>
 </div>
 
-<?php if (!$status['ok']): ?>
+<?php if ($status['ok'] === null): ?>
+<p class="hint">Recording is done by <?= $status['expected'] ?> database triggers. The application's database account can't see or change triggers (by design), so they are
+    checked and installed by <code>deploy/apply_schema.php</code>, run with an administrator account after every update. Passwords are recorded only as “[redacted]”.</p>
+<?php elseif (!$status['ok']): ?>
 <div class="alert alert-error">
     <strong>Recording is <?= count($status['missing']) === $status['expected'] ? 'switched off' : 'incomplete' ?>.</strong>
     <?= count($status['missing']) ?> of <?= $status['expected'] ?> audit triggers are missing<?= $status['stale'] ? ' and ' . count($status['stale']) . ' are out of date (a table gained columns)' : '' ?>,

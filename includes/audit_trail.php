@@ -67,7 +67,7 @@ function audit_tables(): array
         'cms_pages' => [],
         'site_settings' => [],
         'notification_rules' => [],
-        'users' => ['exclude' => ['last_login_at', 'failed_login_attempts']],
+        'users' => ['exclude' => ['last_login_at', 'failed_login_attempts', 'mfa_last_step']],
         'user_module_denials' => [],
         'ad_settings' => [],
         'ad_group_mappings' => [],
@@ -99,7 +99,7 @@ function audit_table_label(string $table): string
 /** Columns whose values are never written to the log (only that they changed). */
 function audit_is_redacted(string $column): bool
 {
-    return $column === 'password_hash' || str_ends_with($column, '_password');
+    return $column === 'password_hash' || str_ends_with($column, '_password') || in_array($column, ['mfa_secret', 'mfa_recovery_codes'], true);
 }
 
 /** The generated trigger bodies for one table: trigger name => [event, body]. Empty if the table doesn't exist. */
@@ -183,10 +183,19 @@ function audit_all_defs(PDO $pdo): array
     return $all;
 }
 
-/** ['ok' => bool, 'expected' => n, 'missing' => [names], 'stale' => [names]] — compares installed triggers with the generated ones. */
+/**
+ * ['ok' => bool|null, 'expected' => n, 'missing' => [names], 'stale' => [names]] — compares installed
+ * triggers with the generated ones. 'ok' is null when this connection can't see triggers (the
+ * application's least-privilege account has no TRIGGER right, by design): only
+ * deploy/apply_schema.php, run with an administrator account, can check and install them then.
+ */
 function audit_trigger_status(PDO $pdo): array
 {
+    require_once __DIR__ . '/db_privileges.php';
     $want = audit_all_defs($pdo);
+    if (!db_can_manage_triggers($pdo)) {
+        return ['ok' => null, 'expected' => count($want), 'missing' => [], 'stale' => []];
+    }
     $have = $pdo->query("SELECT TRIGGER_NAME, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME LIKE 'audit\\_%'")
         ->fetchAll(PDO::FETCH_KEY_PAIR);
     $missing = $stale = [];

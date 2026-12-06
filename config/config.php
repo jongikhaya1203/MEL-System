@@ -55,10 +55,19 @@ define('DT_DOC_MAX_BYTES', 25 * 1024 * 1024);
 
 date_default_timezone_set('Africa/Johannesburg');
 
+// Session limits (includes/security.php): signed out after this long without a page
+// request, and after this long regardless. Override per server in config.local.php.
+defined('SESSION_IDLE_MINUTES') || define('SESSION_IDLE_MINUTES', 30);
+defined('SESSION_MAX_HOURS') || define('SESSION_MAX_HOURS', 12);
+
 if (session_status() === PHP_SESSION_NONE) {
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (int)($_SERVER['SERVER_PORT'] ?? 0) === 443;
     session_start([
         'cookie_httponly' => true,
         'cookie_samesite' => 'Lax',
+        'cookie_secure' => $https,      // only sent over HTTPS when the site is served over HTTPS
+        'use_strict_mode' => true,      // never accept a session ID the server didn't issue
+        'gc_maxlifetime' => (SESSION_IDLE_MINUTES + 5) * 60, // PHP's default (24 min) would end sessions before the idle limit
     ]);
 }
 

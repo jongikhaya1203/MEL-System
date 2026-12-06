@@ -2062,6 +2062,29 @@ ALTER TABLE indigent_applications ADD INDEX IF NOT EXISTS idx_indigent_retention
 ALTER TABLE site_settings ADD COLUMN IF NOT EXISTS pii_retention_months SMALLINT NULL;
 
 -- ---------------------------------------------------------------------------
+-- Sign-in security (includes/security.php, includes/totp.php).
+-- Two-step sign-in: mfa_secret is the TOTP key, encrypted with config/app_key.php
+-- (includes/secrets.php); mfa_last_step stops a code being used twice;
+-- mfa_recovery_codes is a JSON list of password_hash()es of one-time codes.
+-- ---------------------------------------------------------------------------
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret          VARCHAR(255) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled_at      DATETIME     NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_last_step       BIGINT       NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_recovery_codes  TEXT         NULL;
+-- Every sign-in attempt (password and two-step code), for throttling by network
+-- address and for review. Rows older than 180 days are removed automatically.
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id            BIGINT AUTO_INCREMENT PRIMARY KEY,
+    ip_address    VARCHAR(45)  NOT NULL,
+    username      VARCHAR(150) NOT NULL,
+    success       TINYINT(1)   NOT NULL,
+    outcome       VARCHAR(30)  NOT NULL,
+    attempted_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_login_ip (ip_address, success, attempted_at),
+    KEY idx_login_user (username, attempted_at)
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
 -- Seed data
 -- ---------------------------------------------------------------------------
 INSERT INTO users (username, password_hash, full_name, email, role)

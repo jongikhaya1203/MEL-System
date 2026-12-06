@@ -36,6 +36,22 @@ if (isset($_GET['edit'])) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     csrf_verify();
 
+    // Super admin: clear a user's two-step sign-in (lost phone). They set it up again at next sign-in
+    // if their role requires it. Not on your own account — another super admin must do that.
+    if (isset($_POST['reset_mfa'])) {
+        $targetId = (int)($_POST['id'] ?? 0);
+        if (!$isSuperAdmin) {
+            flash('error', 'Only a super admin can reset two-step sign-in.');
+        } elseif ($targetId === (int)current_user()['id']) {
+            flash('error', 'You can\'t reset your own two-step sign-in — ask another super admin.');
+        } else {
+            $pdo->prepare('UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_last_step = NULL, mfa_recovery_codes = NULL WHERE id = ?')->execute([$targetId]);
+            access_audit($pdo, 'mfa_reset', $targetId, 'Two-step sign-in reset by a super admin');
+            flash('success', 'Two-step sign-in reset. The user sets it up again the next time they sign in.');
+        }
+        redirect('/users/list.php' . ($targetId ? '?edit=' . $targetId : ''));
+    }
+
     if (isset($_POST['update_denials'])) {
         $targetId = (int)($_POST['id'] ?? 0);
         if ($targetId === (int)current_user()['id']) {
@@ -264,6 +280,18 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php endif; ?>
 
+<?php if ($editing && $isSuperAdmin && !empty($editing['mfa_enabled_at']) && (int)$editing['id'] !== (int)current_user()['id']): ?>
+<div class="card">
+    <h2>Two-step sign-in</h2>
+    <p class="hint" style="margin-top:0;">On since <?= e(format_datetime($editing['mfa_enabled_at'])) ?>. Reset it if the user lost their phone and recovery codes —
+        confirm who they are first. <?= mfa_required_for_role($editing['role']) ? 'Their role requires it, so they set it up again at next sign-in.' : '' ?></p>
+    <form method="post" onsubmit="return confirm('Reset two-step sign-in for this user?');">
+        <?= csrf_field() ?><input type="hidden" name="reset_mfa" value="1"><input type="hidden" name="id" value="<?= (int)$editing['id'] ?>">
+        <button type="submit" class="btn btn-danger btn-sm">Reset two-step sign-in</button>
+    </form>
+</div>
+<?php endif; ?>
+
 <?php if ($editing): ?>
 <div class="card">
     <h2>Module access for this profile</h2>
@@ -333,7 +361,7 @@ include __DIR__ . '/../includes/header.php';
     </form>
     <div class="table-wrap">
     <table>
-        <thead><tr><th>Username</th><th>Full name</th><th>Role</th><th>Sign-in</th><th>Active</th><th>Password</th><th>Login</th><th>Created</th><th></th></tr></thead>
+        <thead><tr><th>Username</th><th>Full name</th><th>Role</th><th>Sign-in</th><th>Active</th><th>Password</th><th>Two-step</th><th>Login</th><th>Created</th><th></th></tr></thead>
         <tbody>
         <?php foreach ($users as $u): $isLocked = $u['locked_until'] && strtotime($u['locked_until']) > time(); $canEditRow = $isSuperAdmin || $u['role'] !== 'admin'; ?>
             <tr>
@@ -343,6 +371,8 @@ include __DIR__ . '/../includes/header.php';
                 <td><?= $u['auth_source'] === 'ad' ? '<span class="badge badge-open" title="Signs in with Active Directory">AD</span>' : '<span class="hint">Local</span>' ?></td>
                 <td><?= $u['is_active'] ? 'Yes' : 'No' ?></td>
                 <td><?= $u['auth_source'] === 'ad' ? '<span class="hint">In AD</span>' : ($u['must_change_password'] ? '<span class="badge badge-progress">Must change</span>' : '<span class="hint">OK</span>') ?></td>
+                <td><?= !empty($u['mfa_enabled_at']) ? '<span class="badge badge-closed" title="Since ' . e(format_datetime($u['mfa_enabled_at'])) . '">On</span>'
+                        : (mfa_required_for_role($u['role']) ? '<span class="badge badge-progress" title="Required for this role — set up at next sign-in">Required</span>' : '<span class="hint">Off</span>') ?></td>
                 <td><?= $isLocked ? '<span class="badge badge-overdue">Locked until ' . e(format_datetime($u['locked_until'])) . '</span>' : '<span class="hint">OK</span>' ?></td>
                 <td><?= format_date($u['created_at']) ?></td>
                 <td><?= $canEditRow ? '<a href="?edit=' . (int)$u['id'] . '">Edit</a>' : '<span class="hint">Super admin only</span>' ?></td>

@@ -18,6 +18,12 @@ try {
         . ', @audit_request = ' . $pdo->quote(mb_substr(PHP_SAPI === 'cli' ? 'cli: ' . basename((string)($_SERVER['SCRIPT_NAME'] ?? ''))
             : ($_SERVER['REQUEST_METHOD'] ?? '') . ' ' . ($_SERVER['SCRIPT_NAME'] ?? ''), 0, 255)));
 } catch (PDOException $e) {
+    // The driver's message can include the host, port and database user — log it, don't show it.
+    error_log('MEL database connection failed: ' . $e->getMessage());
+    if (PHP_SAPI === 'cli') {
+        fwrite(STDERR, 'Database connection failed: ' . $e->getMessage() . PHP_EOL);
+        exit(1);
+    }
     http_response_code(500);
-    die('Database connection failed. Please check config/config.php and ensure MySQL is running. (' . htmlspecialchars($e->getMessage()) . ')');
+    die('The system is temporarily unavailable (database connection failed). Please try again shortly or contact the system administrator.');
 }
