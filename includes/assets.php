@@ -432,6 +432,41 @@ function asset_audit_state(array $a): array
     return [format_date($a['last_audited_on']) . ($days > ASSET_AUDIT_DUE_DAYS ? ' (due)' : ''), $days > ASSET_AUDIT_DUE_DAYS ? 'badge-progress' : 'badge-closed', $days > ASSET_AUDIT_DUE_DAYS];
 }
 
+/** A header row normalised for matching: lower case, letters and digits only ("Serial Number" = "serial_number" = "serialnumber"). */
+function asset_import_norm_header(array $row): array
+{
+    return array_map(fn($h) => strtolower(preg_replace('/[^a-z0-9]/i', '', preg_replace('/^\xEF\xBB\xBF/', '', (string)$h))), $row);
+}
+
+/**
+ * Picks the sheet and header row of an import file (bdm/asset_import.php): the row, within the first
+ * 10 of any sheet, holding the most known column names, so title rows, blank rows or a PivotTable
+ * sheet in front of the data don't break the import. $sheets: [sheet name => rows] (one '' sheet
+ * for a CSV). Returns ['sheet' => name, 'at' => row index, 'score' => matching columns,
+ * 'pivot' => whether a PivotTable summary was seen]. A score under 3 means no usable header.
+ */
+function asset_import_pick_sheet(array $sheets): array
+{
+    $known = array_map(fn($c) => strtolower(preg_replace('/[^a-z0-9]/i', '', $c)), asset_export_columns());
+    $best = ['score' => 0, 'sheet' => array_key_first($sheets), 'at' => 0, 'pivot' => false];
+    foreach ($sheets as $name => $rows) {
+        foreach (array_slice($rows, 0, 15, true) as $i => $r) {
+            if ($i < 10) {
+                $score = count(array_intersect(array_unique(asset_import_norm_header($r)), $known));
+                if ($score > $best['score']) {
+                    [$best['score'], $best['sheet'], $best['at']] = [$score, $name, $i];
+                }
+            }
+            foreach ($r as $cell) {
+                if (preg_match('/^(Row Labels|Column Labels|Grand Total|(Count|Sum|Average) of )/i', trim((string)$cell))) {
+                    $best['pivot'] = true;
+                }
+            }
+        }
+    }
+    return $best;
+}
+
 /** Export / import column layout (import matches these headers by name). */
 function asset_export_columns(): array
 {

@@ -68,20 +68,58 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $mode = ($_POST['mode'] ?? '') === 'update' ? 'update' : 'reject_duplicates';
     $file = $_FILES['import_file'] ?? [];
     $err = null;
-    $rows = read_import_rows($file, $err, true);
-    if ($rows === null) {
-        flash('error', $err);
+    // An Excel workbook: every sheet is considered, because the list of assets is often not the first
+    // sheet (e.g. a PivotTable summary in front of its source data).
+    if (strtolower(pathinfo((string)($file['name'] ?? ''), PATHINFO_EXTENSION)) === 'xlsx' && ($file['error'] ?? 1) === UPLOAD_ERR_OK) {
+        try {
+            $sheets = parse_xlsx_all_sheets($file['tmp_name']);
+        } catch (Throwable $e) {
+            flash('error', 'Could not read that file: ' . $e->getMessage());
+            redirect('/bdm/asset_import.php');
+        }
+    } else {
+        $rows = read_import_rows($file, $err, true);
+        if ($rows === null) {
+            flash('error', $err);
+            redirect('/bdm/asset_import.php');
+        }
+        $sheets = ['' => $rows];
+    }
+    $normHeader = 'asset_import_norm_header';
+    $best = asset_import_pick_sheet($sheets);
+    if ($best['score'] < 3) {
+        // Nothing that looks like a list of assets. A PivotTable is the usual culprit: say so plainly.
+        $pivot = $best['pivot'];
+        $first = $sheets[$best['sheet']][0] ?? [];
+        $found = array_values(array_filter(array_map(fn($h) => trim((string)$h), $first), fn($h) => $h !== ''));
+        $sheetNote = count($sheets) > 1 || array_key_first($sheets) !== '' ? ' Sheets checked: ' . implode(', ', array_map(fn($n) => '"' . $n . '"', array_keys($sheets))) . '.' : '';
+        flash('error', $pivot
+            ? 'This file is a PivotTable summary (Row Labels / Count of …): it holds totals, not one row per asset, so there is nothing to import from it.'
+                . $sheetNote . ' Import the list it was made from instead — in Excel, double-click the Grand Total cell of the pivot to open all its source rows as a new sheet, '
+                . 'save that (or the original data sheet) and import it. It needs one row per asset with the columns in the template.'
+            : 'No sheet in this file has the asset columns (Product SKU or Product, Serial Number, Condition, Province, District, Municipality, Captured By, Date Captured).'
+                . $sheetNote . ($found ? ' The first row has: ' . implode(' | ', array_map(fn($h) => '"' . mb_substr($h, 0, 60) . '"', array_slice($found, 0, 25))) . '.' : '')
+                . ' Download the template to see the expected layout.');
         redirect('/bdm/asset_import.php');
     }
-    $header = array_map(fn($h) => strtolower(preg_replace('/[^a-z0-9]/i', '', preg_replace('/^\xEF\xBB\xBF/', '', (string)$h))), array_shift($rows) ?? []);
-    $col = array_flip($header);
+    $rows = $sheets[$best['sheet']];
+    $headerAt = $best['at'];
+    $sheetLabel = $best['sheet'] !== '' && count($sheets) > 1 ? ' (sheet "' . $best['sheet'] . '")' : '';
+    $rawHeader = $rows[$headerAt] ?? [];
+    $header = $normHeader($rawHeader);
+    $rows = array_values(array_slice($rows, $headerAt + 1));
+    $col = array_flip(array_filter($header, fn($h) => $h !== ''));
     $need = ['condition', 'province', 'municipality', 'capturedby', 'datecaptured'];
     $missing = array_filter($need, fn($c) => !isset($col[$c]));
     if (!isset($col['productsku']) && !isset($col['product'])) {
         $missing[] = 'product sku (or product)';
     }
     if ($missing) {
-        flash('error', 'The file is missing these columns: ' . implode(', ', $missing) . '. Download the template to see the expected layout.');
+        $found = array_values(array_filter(array_map(fn($h) => trim((string)$h), $rawHeader), fn($h) => $h !== ''));
+        flash('error', 'The file' . $sheetLabel . ' is missing these columns: ' . implode(', ', $missing) . '. '
+            . ($found ? 'Columns found in its header row: ' . implode(' | ', array_map(fn($h) => '"' . mb_substr($h, 0, 60) . '"', array_slice($found, 0, 25))) . '. '
+                : 'No column names were found in the first rows. ')
+            . 'Download the template to see the expected layout (column names must match its first row).');
         redirect('/bdm/asset_import.php');
     }
 
@@ -104,7 +142,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $tickTotal = count($rows);
     foreach ($rows as $i => $r) {
         import_tick($i + 1, $tickTotal);
-        $rowNo = $i + 2;
+        $rowNo = $i + $headerAt + 2; // spreadsheet row number, counting any rows above the header
         $get = fn($c) => isset($col[$c]) ? trim((string)($r[$col[$c]] ?? '')) : '';
         if (count(array_filter($r, fn($v) => trim((string)$v) !== '')) === 0) {
             continue;

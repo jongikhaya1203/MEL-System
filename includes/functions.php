@@ -1353,6 +1353,34 @@ function parse_import_date_or_serial(string $raw): ?string
     return parse_import_date($raw);
 }
 
+/**
+ * The field separator of a CSV file: whichever of , ; tab | occurs most often (outside quotes)
+ * in its first non-blank lines. Comma when it can't tell.
+ */
+function csv_detect_delimiter(string $path): string
+{
+    $fh = fopen($path, 'r');
+    if (!$fh) {
+        return ',';
+    }
+    $sample = '';
+    for ($i = 0; $i < 5 && ($line = fgets($fh, 65536)) !== false; $i++) {
+        $sample .= $line;
+    }
+    fclose($fh);
+    $sample = preg_replace('/"(?:[^"]|"")*"/', '""', preg_replace('/^\xEF\xBB\xBF/', '', $sample)); // ignore quoted text
+    $best = ',';
+    $bestCount = 0;
+    foreach ([',', ';', "\t", '|'] as $d) {
+        $n = substr_count($sample, $d);
+        if ($n > $bestCount) {
+            $best = $d;
+            $bestCount = $n;
+        }
+    }
+    return $best;
+}
+
 function read_import_rows(array $file, ?string &$error, bool $keepHeader = false): ?array
 {
     if (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
@@ -1365,14 +1393,17 @@ function read_import_rows(array $file, ?string &$error, bool $keepHeader = false
         if ($extension === 'csv') {
             // No escape character: standard CSV (as Excel writes it) only doubles quotes, and PHP's default
             // backslash escape would break values ending in "\" such as Windows folder paths.
+            // The separator is detected: Excel on South African (and most European) Windows settings saves
+            // "CSV" with semicolons, which read as one single column with a fixed comma.
+            $delimiter = csv_detect_delimiter($file['tmp_name']);
             $handle = fopen($file['tmp_name'], 'r');
             $rows = [];
-            $header = fgetcsv($handle, 0, ',', '"', ''); // header row, discarded unless the caller maps columns by name
+            $header = fgetcsv($handle, 0, $delimiter, '"', ''); // header row, discarded unless the caller maps columns by name
             if ($keepHeader && $header !== false) {
                 $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', (string)$header[0]); // Excel's UTF-8 BOM
                 $rows[] = $header;
             }
-            while (($row = fgetcsv($handle, 0, ',', '"', '')) !== false) {
+            while (($row = fgetcsv($handle, 0, $delimiter, '"', '')) !== false) {
                 $rows[] = $row;
             }
             fclose($handle);
